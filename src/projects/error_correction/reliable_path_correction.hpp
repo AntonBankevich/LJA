@@ -22,8 +22,8 @@ namespace ag {
         AlignedSearchParams search_params;
         Tournament tournament;
     protected:
-        std::pair<ag::GraphPath, std::string> correctSegment(const ag::GraphPath &segment) override;
-        std::pair<ag::GraphPath, std::string> correctTip(const ag::GraphPath &tip) override;
+        PartCorrection correctSegment(const ag::GraphPath &segment) override;
+        PartCorrection correctTip(const ag::GraphPath &tip) override;
 
     public:
 //        The tournament's distance limit is the search's divergence limit.

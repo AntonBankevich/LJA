@@ -98,11 +98,26 @@ void ag::DLLAlignmentStorage::logChange(Contig &contig, const std::unordered_set
     positions.erase(std::unique(positions.begin(), positions.end(),
                                 [](const DLLPathPosition &a, const DLLPathPosition &b) {return &*a == &*b;}),
                     positions.end());
+//    Debug check: consecutive edge fragments through a common vertex should be linked (the contig runs on through the
+//    vertex); a pair that is not usually means a misplaced fragment.
+    std::ostringstream anomalies;
+    for (const DLLPathPosition &pos : positions) {
+        DLLPathPosition next = pos.next();
+        if (next == path.end() || !pos->isEdgeSegment() || !next->isEdgeSegment())
+            continue;
+        if (pos->edge->getFinish() != next->edge->getStart() || pos->isLinked(*next))
+            continue;
+        anomalies << "Unlinked edge fragments through vertex " << pos->edge->getFinish().getId() << " of size "
+                  << pos->edge->getFinish().size() << " after " << source << ": " << *pos << " (full size "
+                  << pos->edge->fullSize() << ") then " << *next << " (full size " << next->edge->fullSize() << ")\n";
+    }
+    if (!log_all_changes && anomalies.tellp() == 0)
+        return;
     std::ostringstream message;
     message << "Change in observed path during " << source << ": " << contig.getInnerId() << ":";
     for (const DLLPathPosition &pos : positions)
         message << " " << *pos;
-    message << "\n";
+    message << "\n" << anomalies.str();
     std::lock_guard<std::mutex> log_guard(*log_lock);
     *log_stream << message.str() << std::flush;
 }
@@ -298,7 +313,7 @@ void ag::DLLAlignmentStorage::fireReplacePath(const PathReplacement &rep) {
     if (rep.newPath().size() == 0)
         mergeIntoDominant(rep);
     else
-        relocate(rep);
+        extendFragments(rep);
 }
 
 //    Q = [D]. A run of linked fragments over the edges into P's start, P's edges and the edges out of P's finish is
@@ -549,6 +564,15 @@ void ag::DLLAlignmentStorage::fireResolveVertex(Vertex &core, const VertexResolu
             for (DLLPathPosition &left : getRecords(inc.getId())) {
                 DLLPathPosition right = left.next();
                 bool paired = left.valid() && !left.extracted() && left->isLinked(*right) && right->edge->getStart() == core;
+//                Debug: the contig enters core and leaves it by the next fragment, but the two are not linked, so the
+//                connection is not rerouted and the contig loses core.
+                if (!paired && log_stream && left.valid() && !left.extracted() && right.valid() && !right.extracted() &&
+                        right->isEdgeSegment() && right->edge->getStart() == core) {
+                    std::lock_guard<std::mutex> log_guard(*log_lock);
+                    *log_stream << "fireResolveVertex: unlinked pass through core " << core.getId() << " of size "
+                                << core.size() << ": " << *left << " (full size " << inc.fullSize() << ") then "
+                                << *right << " (full size " << right->edge->fullSize() << ")\n" << std::flush;
+                }
                 if (paired) {
                     Edge &out = *right->edge;
                     Contig &contig = left->seg.contig();
@@ -599,57 +623,98 @@ void ag::DLLAlignmentStorage::fireResolveVertex(Vertex &core, const VertexResolu
     }
 }
 
-//    Fragments move by positions: a removed vertex's into D; an edge of P's onto the Q edge leaving its surviving start
-//    or entering its surviving finish (into D if neither end survives); an edge around a replaced end onto its
-//    replacement. A fragment's position is measured from its edge's (vertex's) start, so it shifts by the difference of
-//    the old and the new start positions.
-void ag::DLLAlignmentStorage::relocate(const PathReplacement &rep) {
+void ag::DLLAlignmentStorage::extendFragments(const PathReplacement &rep) {
     std::unordered_map<Contig *, std::unordered_set<VertexId>> touched;
     const RAGraphPath &old_path = rep.oldPath();
     const RAGraphPath &new_path = rep.newPath();
-    Vertex &dominant = rep.getDominant();
-    auto new_position = [&](const Vertex &v) {return v == dominant ? rep.dominantPosition() : 0;};
-    auto move_edge = [&](Edge &from, Edge &to, size_t shift) {
-        if (hasRecords(from))
-            for (DLLPathPosition &pos : getRecords(from.getId()))
-                if (pos.valid() && !pos.extracted()) {
-                    recordTouch(touched, *pos);
-                    insertBefore(to, pos, AlignmentFragment::EdgeSegment(pos->seg, to, shift + pos->cut_left));
-                    pos.extract();
-                }
-    };
-//    id is a vertex or an edge id.
-    auto move_into_dominant = [&](auto id, size_t shift) {
-        if (hasRecords(*id))
-            for (DLLPathPosition &pos : getRecords(id))
-                if (pos.valid() && !pos.extracted()) {
-                    recordTouch(touched, *pos);
-                    insertBefore(dominant, pos, AlignmentFragment::InnerFragment(pos->seg, dominant, shift + pos->cut_left));
-                    pos.extract();
-                }
-    };
-    for (size_t i = 0; i <= old_path.size(); i++)
-        if (!rep.survives(i))
-            move_into_dominant(ConstVertexId(old_path.getVertex(i).getId()), rep.oldPosition(i) - rep.dominantPosition());
-    for (size_t i = 0; i < old_path.size(); i++) {
-        Edge &e = old_path.getEdge(i);
-        EdgeId target;
-        for (Edge &q : new_path.edges())
-            if ((rep.survives(i) && q.getStart() == e.getStart()) ||
-                    (!rep.survives(i) && rep.survives(i + 1) && q.getFinish() == e.getFinish()))
-                target = q.getId();
-        if (target.valid())
-            move_edge(e, *target, rep.oldPosition(i) - new_position(target->getStart()));
-        else if (!rep.survives(i))
-            move_into_dominant(ConstEdgeId(e.getId()), rep.oldPosition(i) - rep.dominantPosition());
+//    Three shapes (fireReplacePath also fires the rc of the ordinary one):
+//      start replaced: P = x -> w, Q = v -> w, v = x + t;
+//      end replaced (rc of the above): P = w -> x, Q = w -> v, v = t + x;
+//      self-rc x: P = u -> x -> w, Q = u -> v -> w, v = t' + x + t with |t'| = |t|.
+    const bool start_replaced = rep.startReplaced();
+    const bool end_replaced = rep.endReplaced();
+    const bool self_rc = !start_replaced && !end_replaced;
+    VERIFY(old_path.size() == new_path.size() && old_path.size() == (self_rc ? 2 : 1));
+    VERIFY(!(start_replaced && end_replaced));
+    Vertex &x = self_rc ? old_path.getVertex(1) : start_replaced ? old_path.getStart() : old_path.getFinish();
+    Vertex &v = rep.getDominant();
+    VERIFY(v == (self_rc ? new_path.getVertex(1) : start_replaced ? new_path.getStart() : new_path.getFinish()));
+    const size_t t = self_rc ? (v.size() - x.size()) / 2 : v.size() - x.size();
+    const size_t offset = start_replaced ? 0 : t;  // where x starts in v
+//    Edges at x and their replacements at v: those that grow by t at their end (they enter v, which goes on past x's
+//    end), those that grow by t at their start (they leave v, which starts before x), and those of the same length.
+    std::vector<std::pair<Edge *, Edge *>> grow_end, grow_start, same;
+    if (self_rc) {
+        grow_end.emplace_back(&old_path.getEdge(0), &new_path.getEdge(0));
+        grow_start.emplace_back(&old_path.getEdge(1), &new_path.getEdge(1));
+    } else if (start_replaced) {
+        for (Edge &in : x.incoming())
+            grow_end.emplace_back(&in, &rep.replacement(in));
+        same.emplace_back(&old_path.getEdge(0), &new_path.getEdge(0));
+    } else {
+        for (Edge &out : x)
+            grow_start.emplace_back(&out, &rep.replacement(out));
+        same.emplace_back(&old_path.getEdge(0), &new_path.getEdge(0));
     }
-    if (rep.startReplaced())
-        for (Edge &in : old_path.getStart().incoming())
-            move_edge(in, rep.replacement(in), 0);
-    if (rep.endReplaced())
-        for (Edge &out : old_path.getFinish())
-            move_edge(out, rep.replacement(out),
-                      rep.oldPosition(old_path.size()) - new_position(new_path.getFinish()));
+    auto live = [](const DLLPathPosition &pos) {return pos.valid() && !pos.extracted();};
+//    Decided before anything moves: a contig spells new bases at v's end only if its fragment entering x is linked to
+//    the next fragment, and new bases at v's start only if its fragment leaving x is linked from the previous one; and
+//    then only as many as that neighbouring fragment covers (the contig may end, or leave the graph, inside them).
+    struct Move {
+        DLLPathPosition pos;
+        Edge *target;
+        size_t extend;  // new bases the fragment gains
+        bool at_start;  // the target grows at its start
+    };
+    std::vector<Move> moves;
+    auto collect = [&](const std::vector<std::pair<Edge *, Edge *>> &edges, bool at_start, bool may_extend) {
+        for (const auto &[old_edge, new_edge] : edges) {
+            if (!hasRecords(*old_edge))
+                continue;
+            for (DLLPathPosition &pos : getRecords(old_edge->getId())) {
+                if (!live(pos))
+                    continue;
+                int64_t extend = 0;
+                if (may_extend && !at_start) {
+//                    The next fragment starts at x's start; what it covers past x's end is new.
+                    DLLPathPosition next = pos.next();
+                    if (pos->isLinked(*next))
+                        extend = int64_t(next->seg.right) - int64_t(next->seg.left + x.size());
+                } else if (may_extend) {
+//                    The previous fragment ends at x's end; what it covers before x's start is new.
+                    DLLAlignmentPath &path = alignments.at(pos->seg.contig().getInnerId());
+                    if (pos != path.begin() && pos.prev()->isLinked(*pos))
+                        extend = int64_t(pos->seg.left) - int64_t(pos.prev()->seg.left);
+                }
+                extend = std::max<int64_t>(0, std::min<int64_t>(extend, int64_t(t)));                moves.push_back({pos, new_edge, size_t(extend), at_start});
+            }
+        }
+    };
+    collect(grow_end, false, true);
+    collect(grow_start, true, true);
+    collect(same, false, false);
+    auto replace = [&](DLLPathPosition &pos, auto &target, const AlignmentFragment &fragment) {
+        recordTouch(touched, *pos);
+        DLLPathPosition new_pos = insertBefore(target, pos, fragment);
+        recordTouch(touched, *new_pos);
+        pos.extract();
+    };
+    if (hasRecords(x))
+        for (DLLPathPosition &pos : getRecords(x.getId()))
+            if (live(pos))
+                replace(pos, v, AlignmentFragment::InnerFragment(pos->seg, v, pos->cut_left + offset));
+    for (Move &m : moves) {
+        const Segment<Contig> &seg = m.pos->seg;
+        size_t from = m.pos->cut_left + (m.at_start ? t : 0);
+        Segment<Contig> new_seg = seg;
+        if (m.at_start) {
+            new_seg = Segment<Contig>(seg.contig(), seg.left - m.extend, seg.right);
+            from -= m.extend;
+        } else {
+            new_seg = Segment<Contig>(seg.contig(), seg.left, seg.right + m.extend);
+        }
+        replace(m.pos, *m.target, AlignmentFragment::EdgeSegment(new_seg, *m.target, from));
+    }
     const std::unordered_set<VertexId> owned = OwnedVertices({&old_path, &new_path});
     for (auto &p : touched) {
         logChange(*p.first, p.second, "fireReplacePath", &owned);
@@ -684,6 +749,25 @@ std::vector<std::string> ag::DLLAlignmentStorage::passingForwardContigs(const Ve
             res.push_back(name);
     }
     return res;
+}
+
+bool ag::DLLAlignmentStorage::isOnPath(const Vertex &vertex) const {
+    auto live = [](const DLLPathPosition &pos) {return pos.valid() && !pos.extracted();};
+    if (hasRecords(vertex))
+        for (const DLLPathPosition &pos : getRecords(vertex.getId()))
+            if (live(pos))
+                return true;
+    for (const Edge &e : vertex.incoming())
+        if (hasRecords(e))
+            for (const DLLPathPosition &pos : getRecords(e.getId()))
+                if (live(pos) && pos->cut_right < vertex.size())
+                    return true;
+    for (const Edge &e : vertex)
+        if (hasRecords(e))
+            for (const DLLPathPosition &pos : getRecords(e.getId()))
+                if (live(pos) && pos->cut_left < vertex.size())
+                    return true;
+    return false;
 }
 
 std::unordered_map<ag::ConstVertexId, std::vector<ag::DLLAlignmentStorage::VertexTraversal>>

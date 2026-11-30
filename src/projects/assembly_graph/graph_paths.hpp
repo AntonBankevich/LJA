@@ -112,6 +112,8 @@ namespace ag {
         const NuclDeck &getRSplits() const {return rsplits;}
         bool operator==(const GraphPath &other) const;
         bool operator!=(const GraphPath &other) const { return !operator==(other); }
+//        A total order consistent with == (on the same fields: ends, cuts, codes), for sorting collected paths.
+        bool operator<(const GraphPath &other) const;
 
         PathDirection forward();
         PathDirection backward();

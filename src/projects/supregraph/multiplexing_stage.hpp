@@ -1,6 +1,6 @@
 #pragma once
 #include "supregraph.hpp"
-#include "multiplexer.hpp"
+#include "parallel_multiplexer.hpp"
 #include "read_storage.hpp"
 #include "converter.hpp"
 #include "unique_vertex_storage.hpp"

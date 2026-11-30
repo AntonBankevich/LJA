@@ -432,6 +432,9 @@ namespace ag {
         void unlock() { omp_unset_lock(&writelock); }
         void mark() { mark_ = true; }
         void unmark() { mark_ = false; }
+//        Sets the sequence of this vertex and of its rc if they are still empty; thread safe. Both are set under the locks
+//        of both vertices, so once it returns, this vertex and its rc both have their sequences (addEdge reads the rc's
+//        size without locking it).
         void setSeq(Sequence _seq);
         void sortOutgoing();
         void updateMaxOutId(int value) {max_out_id[value % 10] = std::max(max_out_id[value%10], value / 10);}

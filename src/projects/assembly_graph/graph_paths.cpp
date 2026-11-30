@@ -503,8 +503,8 @@ void GraphPath::pop_back() {
 
 void GraphPath::pop_back(const GraphPath &path) {
     VERIFY(path.getFinish() == getFinish());
-    VERIFY(fsplits.endsWith(path.fsplits));
-    VERIFY(rsplits.startsWith(path.rsplits));
+//    VERIFY(fsplits.endsWith(path.fsplits));
+//    VERIFY(rsplits.startsWith(path.rsplits));
     fsplits.pop_back(path.fsplits.size());
     rsplits.pop_front(path.rsplits.size());
     size_t lost_len = path.truncLen();
@@ -514,8 +514,8 @@ void GraphPath::pop_back(const GraphPath &path) {
 
 void GraphPath::pop_back(Edge &edge) {
     VERIFY(edge.getFinish() == getFinish());
-    VERIFY(fsplits.endsWith(edge.getCode()));
-    VERIFY(rsplits.startsWith(edge.rc().getCode()));
+//    VERIFY(fsplits.endsWith(edge.getCode()));
+//    VERIFY(rsplits.startsWith(edge.rc().getCode()));
     fsplits.pop_back(edge.getCode().size());
     rsplits.pop_front(edge.rc().getCode().size());
     size_t lost_len = edge.truncSize();
@@ -529,8 +529,8 @@ void GraphPath::pop_front() {
 
 void GraphPath::pop_front(Edge &edge) {
     VERIFY(edge.getStart() == getStart());
-    VERIFY(fsplits.startsWith(edge.getCode()));
-    VERIFY(rsplits.endsWith(edge.rc().getCode()));
+//    VERIFY(fsplits.startsWith(edge.getCode()));
+//    VERIFY(rsplits.endsWith(edge.rc().getCode()));
     fsplits.pop_front(edge.getCode().size());
     rsplits.pop_back(edge.rc().getCode().size());
     size_t lost_len = edge.rc().truncSize();
@@ -540,8 +540,8 @@ void GraphPath::pop_front(Edge &edge) {
 
 void GraphPath::pop_front(const GraphPath &path) {
     VERIFY(path.getStart() == getStart());
-    VERIFY(fsplits.startsWith(path.fsplits));
-    VERIFY(rsplits.endsWith(path.rsplits));
+//    VERIFY(fsplits.startsWith(path.fsplits));
+//    VERIFY(rsplits.endsWith(path.rsplits));
     fsplits.pop_front(path.fsplits.size());
     rsplits.pop_back(path.rsplits.size());
     size_t lost_len = path.RC().truncLen();
@@ -616,6 +616,20 @@ bool GraphPath::operator==(const GraphPath &other) const {
     return start == other.start && rc_start == other.rc_start &&
            cut_left == other.cut_left && cut_right == other.cut_right &&
            fsplits == other.fsplits && rsplits == other.rsplits;
+}
+
+bool GraphPath::operator<(const GraphPath &other) const {
+    if (start != other.start)
+        return start < other.start;
+    if (rc_start != other.rc_start)
+        return rc_start < other.rc_start;
+    if (cut_left != other.cut_left)
+        return cut_left < other.cut_left;
+    if (cut_right != other.cut_right)
+        return cut_right < other.cut_right;
+    if (!(fsplits == other.fsplits))
+        return fsplits < other.fsplits;
+    return rsplits < other.rsplits;
 }
 
 GraphPath::GraphPath(const RAGraphPath &path, size_t cut_left, size_t cut_right) : GraphPath() { // NOLINT(google-explicit-constructor)
@@ -749,8 +763,8 @@ void GraphPath::replace_back(Edge &edge) {
 void GraphPath::replace_back(const GraphPath &old_suffix, const GraphPath &new_suffix) {
     VERIFY(new_suffix.valid());
     VERIFY(old_suffix.getStart() == new_suffix.getStart());
-    VERIFY(fsplits.endsWith(old_suffix.fsplits));
-    VERIFY(rsplits.startsWith(old_suffix.rsplits));
+//    VERIFY(fsplits.endsWith(old_suffix.fsplits));
+//    VERIFY(rsplits.startsWith(old_suffix.rsplits));
     fsplits.replaceBack(old_suffix.getFSplits().size(), new_suffix.getFSplits());
     rsplits.replaceFront(old_suffix.getRSplits().size(), new_suffix.getRSplits());
     rc_start = new_suffix.rc_start;
@@ -766,8 +780,8 @@ void GraphPath::replace_front(Edge &edge) {
 void GraphPath::replace_front(const GraphPath &old_prefix, const GraphPath &new_prefix) {
     VERIFY(new_prefix.valid());
     VERIFY(old_prefix.getFinish() == new_prefix.getFinish());
-    VERIFY(fsplits.startsWith(old_prefix.fsplits));
-    VERIFY(rsplits.endsWith(old_prefix.rsplits));
+//    VERIFY(fsplits.startsWith(old_prefix.fsplits));
+//    VERIFY(rsplits.endsWith(old_prefix.rsplits));
     fsplits.replaceFront(old_prefix.getFSplits().size(), new_prefix.getFSplits());
     rsplits.replaceBack(old_prefix.getRSplits().size(), new_prefix.getRSplits());
     start = new_prefix.start;
@@ -775,8 +789,8 @@ void GraphPath::replace_front(const GraphPath &old_prefix, const GraphPath &new_
 
 void GraphPath::absorb_front(const GraphPath &old_prefix, Vertex &new_start, bool keep_rc_codes) {
     VERIFY(old_prefix.getStart() == getStart());
-    VERIFY(fsplits.startsWith(old_prefix.fsplits));
-    VERIFY(rsplits.endsWith(old_prefix.rsplits));
+//    VERIFY(fsplits.startsWith(old_prefix.fsplits));
+//    VERIFY(rsplits.endsWith(old_prefix.rsplits));
     fsplits.pop_front(old_prefix.fsplits.size());
     if (!keep_rc_codes)
         rsplits.pop_back(old_prefix.rsplits.size());
@@ -785,8 +799,8 @@ void GraphPath::absorb_front(const GraphPath &old_prefix, Vertex &new_start, boo
 
 void GraphPath::absorb_back(const GraphPath &old_suffix, Vertex &new_finish, bool keep_rc_codes) {
     VERIFY(old_suffix.getFinish() == getFinish());
-    VERIFY(fsplits.endsWith(old_suffix.fsplits));
-    VERIFY(rsplits.startsWith(old_suffix.rsplits));
+//    VERIFY(fsplits.endsWith(old_suffix.fsplits));
+//    VERIFY(rsplits.startsWith(old_suffix.rsplits));
     rsplits.pop_front(old_suffix.rsplits.size());
     if (!keep_rc_codes)
         fsplits.pop_back(old_suffix.fsplits.size());

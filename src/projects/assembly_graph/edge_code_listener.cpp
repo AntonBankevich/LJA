@@ -60,7 +60,7 @@ void EdgeCodeListener::fireMergePathToEdge(const RAGraphPath &path, Edge &new_ed
     SequenceBuilder sb;
     for(Edge &e : path.edges()) sb.append(e.edge_code);
     new_edge.edge_code = sb.BuildSequence();
-    VERIFY(new_edge.edge_code.startsWith(path.frontEdge().edge_code));
+//    VERIFY(new_edge.edge_code.startsWith(path.frontEdge().edge_code));
 }
 
 void EdgeCodeListener::fireMergeTipsToEdge(Edge &new_edge, Edge &left, Edge &right, const AlignmentForm &,

@@ -652,15 +652,16 @@ struct AssemblyInfo {
             logger.debug()<< "Too many mismatches in a read " << aln.read_id << " matches/MM: " << matches << "/" << mismatches <<std::endl;
     }
 
-    void processBatch(logging::Logger &logger, vector<string>& batch, vector<AlignmentInfo>& alignments){
+//    The thread count is explicit: it runs from the task of a single-threaded ReadLoader, which sets the default to 1.
+    void processBatch(logging::Logger &logger, size_t threads, vector<string>& batch, vector<AlignmentInfo>& alignments){
         size_t len = batch.size();
-#pragma omp parallel for default(none) shared(logger, len, batch, alignments)
+#pragma omp parallel for default(none) shared(logger, len, batch, alignments) num_threads(threads)
         for (size_t i = 0; i < len; i++) {
             processReadPair(logger, batch[i], alignments[i]);
         }
     }
 
-    vector<Contig> process(logging::Logger &logger, [[maybe_unused]] size_t threads, const io::Library &lib,
+    vector<Contig> process(logging::Logger &logger, size_t threads, const io::Library &lib,
                            const std::experimental::filesystem::path &alignmens_file) {
         std::ifstream compressed_reads;
         std::ofstream corrected_contigs;
@@ -696,7 +697,7 @@ struct AssemblyInfo {
                 aln_count ++;
                 if (aln_count % BATCH_SIZE == 0) {
                     logger.trace() << "Batch of size " <<BATCH_SIZE <<" created, processing" <<std::endl;
-                    processBatch(logger, contig_batch, align_batch);
+                    processBatch(logger, threads, contig_batch, align_batch);
 
                     logger.trace() << "Processed " << aln_count << " compressed mappings " <<std::endl;
                     contig_batch.resize(0);
@@ -715,7 +716,7 @@ struct AssemblyInfo {
         dbg::ReadLoader(logger, 1, CompressionParameters::None()).process(lib, task);
         if (!alignments_over)
             logger.info() << "Reads are over\n";
-        processBatch(logger, contig_batch, align_batch);
+        processBatch(logger, threads, contig_batch, align_batch);
         logger.trace() << "Processed final batch of " << align_batch.size() << " compressed reads " <<std::endl;
         vector<Contig> res;
         logger.info() << "Uncompressing homopolymers in contigs" <<std::endl;

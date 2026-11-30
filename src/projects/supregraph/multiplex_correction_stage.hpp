@@ -1,6 +1,6 @@
 #pragma once
 
-#include "multiplexer.hpp"
+#include "parallel_multiplexer.hpp"
 #include "multiplexing_stage.hpp"
 #include "read_storage.hpp"
 #include "decision_rules.hpp"
@@ -13,8 +13,8 @@
 namespace spg {
 
 //    Combines multiplexing and ReliablePathCorrector-based error correction on a Supregraph: cores
-//    are multiplexed in order of increasing vertex size (Multiplexer::core_queue is already sorted
-//    this way) under a progressively loosened size threshold, with a correction pass run between
+//    are multiplexed in parallel (ParallelMultiplexer; within a pass in no particular size order)
+//    under a progressively loosened size threshold, with a correction pass run between
 //    threshold steps. Multiplexing untangles reads so later correction passes see better sample
 //    coverage statistics, and correction cleans reads so later, larger cores get
 //    better-supported resolution judgements.
@@ -29,13 +29,16 @@ namespace spg {
 //    offers fewer branches to choose from.
 //    Finally estimates multiplicities of long vertices (ag::LongVertexMultiplicities): dir/multiplicities.tsv and Mult
 //    labels in supregraph_final.dot.
+//    watch_sequences ("none" or a FASTA file), debug only: logs when the reference path loses a vertex inside one of
+//    these sequences (see DLLCoverageWatch).
     std::unordered_map<std::string, std::experimental::filesystem::path>
     RunMultiplexingAndCorrection(logging::Logger &logger, size_t threads, const std::experimental::filesystem::path &dir,
                     size_t k, size_t w, const io::Library &graph_gfa, const io::Library &reads_files,
                     const io::Library &extra_reads_files, const io::Library &paths,
                     size_t initial_core_length, size_t max_core_length, size_t core_length_step,
                     double vertex_coverage_threshold, size_t divergence_base, double initial_divergence_rate,
-                    double final_divergence_rate, const ag::MultiplicityParams &multiplicity_params, bool debug);
+                    double final_divergence_rate, const ag::MultiplicityParams &multiplicity_params,
+                    const std::string &watch_sequences, bool debug);
 
     class MultiplexAndCorrectionPhase : public Stage {
     public:

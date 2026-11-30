@@ -25,6 +25,13 @@ namespace dot_viewer {
   .sw.fr { background: yellow; border-radius: 50%; }
   #status { padding: 4px 12px; font-size: 13px; color: #333; border-bottom: 1px solid #eee; background: #fff; min-height: 24px; }
   #status.error { color: #b00020; }
+  #main { flex: 1; display: flex; min-height: 0; }
+  #places { width: 300px; flex: none; overflow: auto; border-right: 1px solid #ccc; background: #fff; display: none; font-size: 13px; }
+  #places h3 { margin: 8px 10px 4px; font-size: 13px; color: #555; }
+  #places .place { padding: 5px 10px; cursor: pointer; border-bottom: 1px solid #f0f0f0; }
+  #places .place:hover { background: #f3f7fb; }
+  #places .place.active { background: #dbe8f5; font-weight: 600; }
+  #places .place small { color: #777; font-weight: normal; }
   #view { flex: 1; overflow: auto; cursor: grab; position: relative; }
   #view.dragging { cursor: grabbing; }
   #view svg { display: block; }
@@ -71,7 +78,7 @@ namespace dot_viewer {
   </span>
 </div>
 <div id="status"></div>
-<div id="view"></div>
+<div id="main"><div id="places"></div><div id="view"></div></div>
 <div id="busy">Rendering&hellip;<br><small>the full folded graph can take a minute the first time</small></div>
 <script>
 (function () {
@@ -226,6 +233,38 @@ namespace dot_viewer {
     push(res, state.trail, anchor, false);
   }
 
+  // Places of interest marked in the dot file (node attribute "places", titles from graph attributes "place_<id>").
+  async function openPlace(place, item) {
+    const res = await post('/api/query', Object.assign(common(), { mode: 'place', query: place.id }));
+    if (!res.ok) { setStatus(res.message, true); return; }
+    res.origLabel = place.title;
+    res.foldLong = state ? state.foldLong : undefined;
+    for (const el of document.querySelectorAll('#places .place')) el.classList.remove('active');
+    item.classList.add('active');
+    push(res, [], null, true);
+  }
+
+  async function loadPlaces() {
+    let res;
+    try { res = await (await fetch('/api/places')).json(); } catch (e) { return; }
+    if (!res.ok || !res.places.length) return;
+    const panel = $('places');
+    const h = document.createElement('h3');
+    h.textContent = res.places.length + ' places of interest';
+    panel.append(h);
+    for (const p of res.places) {
+      const item = document.createElement('div');
+      item.className = 'place';
+      item.innerHTML = '<span></span> <small></small>';
+      item.firstChild.textContent = p.title;
+      item.lastChild.textContent = '(' + p.size + ' vertices)';
+      item.title = p.id;
+      item.onclick = () => openPlace(p, item);
+      panel.append(item);
+    }
+    panel.style.display = 'block';
+  }
+
   $('draw').onclick = draw;
   $('top').onclick = openTop;
   $('longThr').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); openTop(); } });
@@ -302,6 +341,7 @@ namespace dot_viewer {
   $('dlSvg').onclick = () => state && download('subgraph.svg', state.svg, 'image/svg+xml');
   $('dlDot').onclick = () => state && download('subgraph.dot', state.dot, 'text/vnd.graphviz');
 
+  loadPlaces();
   openTop();
 })();
 </script>

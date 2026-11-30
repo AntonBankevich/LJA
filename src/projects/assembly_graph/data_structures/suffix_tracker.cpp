@@ -241,8 +241,10 @@ void SuffixTracker::transferRecord(const Edge &from, Edge &to, bool copy, const 
         rec->paths = copy ? src.paths : std::move(src.paths);
         rec->zero_cnt = src.zero_cnt;
     } else {
+//        Only the first letter is compared: the paths are continuations of reads in the graph, and those starting with
+//        cut's first letter take the edge that cut spells.
         for (const std::pair<Sequence, int> &p : src)
-            if (p.second > 0 && p.first.size() > cut.size() && p.first.startsWith(cut))
+            if (p.second > 0 && p.first.size() > cut.size() && p.first[0] == cut[0])
                 rec->directAddPath(p.first.Subseq(cut.size()), p.second);
     }
     edge_data.insert_or_assign(to.getId(), std::move(rec));

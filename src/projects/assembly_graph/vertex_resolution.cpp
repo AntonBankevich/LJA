@@ -113,8 +113,7 @@ IterableStorage<SkippingIterator<std::vector<InOutEdgePair>::const_iterator>>
 VertexResolutionPlan::connectionsUnique() const {
     sort();
     std::function<bool(const InOutEdgePair &)> use = [](const InOutEdgePair &ep)->bool {
-        return ep.middle() != ep.middle().rc() || ep.incoming().getId() < ep.outgoing().rc().getId() ||
-               (ep.incoming() == ep.outgoing().rc() && ep.outgoing().getId() < ep.incoming().rc().getId());
+        return ep.middle() != ep.middle().rc() || ep.incoming().getId() <= ep.outgoing().rc().getId();
     };
     return {{edge_pairs.begin(), edge_pairs.end(), use}, {edge_pairs.end(), edge_pairs.end(), use}};
 }

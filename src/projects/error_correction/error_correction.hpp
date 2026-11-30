@@ -14,6 +14,8 @@ namespace ag {
         std::string getName() const {return name;}
         virtual void initialize(logging::Logger &logger, size_t threads, ag::AssemblyGraph &graph, ag::AlignedReadStorage &reads) {};
         virtual std::string correctRead(const std::string &name, ag::GraphPath &) = 0;
+//        Called once after all reads were corrected, e.g. to log statistics.
+        virtual void finish(logging::Logger &logger) {};
     };
 
     class ErrorCorrectionEngine {
@@ -49,6 +51,7 @@ namespace ag {
                 }
             }
             progressBar.finish();
+            algorithm.finish(logger);
             reads_storage.applyCorrections(logger, threads);
             for(ag::Edge &edge: graph.edges()) edge.is_reliable = false;
             logger.info() << "Corrected " << cnt.get() << " reads using algorithm " << algorithm.getName() << std::endl;

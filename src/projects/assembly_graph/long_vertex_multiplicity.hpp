@@ -68,6 +68,15 @@ namespace ag {
         double min_dead_end_coverage = 2;
 //        Prior probability that such a dead end is real.
         double dead_end_prior = 0.5;
+//        Short vertices (ShortVertexMultiplicities) are priced by their coverage weighted by the span of their
+//        measurements (see SampleCost there): the span in bases that counts as one independent observation.
+//        Measurements within a read length are made by mostly the same reads.
+        double short_observation_length = 1000;
+//        Half-width of the almost flat middle of the coverage distribution of one sample, in natural log of coverage
+//        (log 3: from a third to three times the expected coverage).
+        double short_plateau = 1.1;
+//        Scale of its tails beyond the middle, also in log of coverage.
+        double short_tail = 0.3;
     };
 
 //    A short dead end of the graph (a vertex without outgoing edges, or without incoming ones for a start) where the
@@ -121,6 +130,10 @@ namespace ag {
         double getEndCost() const {return end_cost;}
         double getBreakCost() const {return break_cost;}
         double getBreakRate() const {return break_rate;}
+//        Cost of one genome end (start) at the side of a vertex of this length at a topological dead end; anywhere else
+//        it is MultiplicityParams::break_cost_factor times as much.
+        double endCost(double length) const;
+        const CoverageModel &getErrorModel() const {return error_model;}
 //        How a reference passes through a vertex (see DLLAlignmentStorage::vertexTraversals): traversals away from the
 //        ends of reference paths (the true multiplicity), traversals touching an end (the copy may be cut there), and
 //        the smallest fraction of the vertex spelled by one traversal (graph and reference may differ).

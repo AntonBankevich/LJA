@@ -409,8 +409,12 @@ namespace dot_viewer {
                 if (kw == "graph" || kw == "node" || kw == "edge") {
                     advance();
                     std::vector<DotAttr> attrs = attrLists();
-                    if (depth == 0)
+                    if (depth == 0) {
                         g.graph_statements.push_back(kw + " " + attrListString(attrs));
+                        if (kw == "graph")
+                            for (const DotAttr &a: attrs)
+                                g.graph_attrs.emplace_back(a.key, a.value);
+                    }
                     return;
                 }
             }
@@ -422,8 +426,10 @@ namespace dot_viewer {
                 advance();
                 if (!isIdLike(cur))
                     fail("expected value");
-                if (depth == 0)
+                if (depth == 0) {
                     g.graph_statements.push_back(quoteDotId(first.value) + " = " + cur.raw);
+                    g.graph_attrs.emplace_back(first.value, cur.value);
+                }
                 advance();
                 return;
             }
@@ -466,6 +472,39 @@ namespace dot_viewer {
         DotParser parser(*this, text);
         parser.parse();
         buildIndex();
+        buildPlaces();
+    }
+
+    void DotGraph::buildPlaces() {
+        std::unordered_map<std::string, size_t> place_of_id;
+        auto get = [&](const std::string &id) -> Place & {
+            auto it = place_of_id.find(id);
+            if (it == place_of_id.end()) {
+                it = place_of_id.emplace(id, places_.size()).first;
+                places_.push_back({id, id, {}});
+            }
+            return places_[it->second];
+        };
+        const std::string prefix = "place_";
+        for (const auto &[key, value]: graph_attrs)
+            if (key.size() > prefix.size() && key.compare(0, prefix.size(), prefix) == 0)
+                get(key.substr(prefix.size())).title = value;
+        for (size_t v = 0; v < nodes.size(); ++v) {
+            const DotAttr *attr = findAttr(nodes[v].attrs, "places");
+            if (!attr)
+                continue;
+            std::istringstream in(attr->value);
+            std::string id;
+            while (std::getline(in, id, ',')) {
+                id.erase(0, id.find_first_not_of(" \t"));
+                id.erase(id.find_last_not_of(" \t") + 1);
+                if (!id.empty())
+                    get(id).nodes.push_back(v);
+            }
+        }
+//        A titled place without vertices is of no use.
+        places_.erase(std::remove_if(places_.begin(), places_.end(), [](const Place &p) {return p.nodes.empty();}),
+                      places_.end());
     }
 
     size_t DotGraph::getOrCreateNode(const std::string &name) {

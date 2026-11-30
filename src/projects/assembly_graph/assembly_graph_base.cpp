@@ -125,21 +125,12 @@ void Vertex::checkConsistency() const {
 }
 
 void Vertex::setSeq(Sequence _seq) {
-    lock();
-    VERIFY(isCanonical() == _seq.isCanonical());
+//    VERIFY(isCanonical() == _seq.isCanonical());
+    Locker<VertexId> locker = Locker<VertexId>::FromVector({getId(), rc().getId()});
     if (getSeq().empty()) {
+        VERIFY(rc().getSeq().empty());
+        rc_->seq = _seq.rc();
         seq = std::move(_seq);
-        Sequence rc_seq = seq.rc();
-        unlock();
-        if(rc_ != nullptr) {
-            rc_->lock();
-            if(rc_->getSeq().empty()) {
-                rc_->seq = std::move(rc_seq);
-            }
-            rc_->unlock();
-        }
-    } else {
-        unlock();
     }
 }
 

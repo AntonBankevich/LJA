@@ -267,6 +267,16 @@ namespace {
                << ",\"long\":" << fmtNumber(folds.defaultThreshold()) << "}";
             return jsonResponse(os.str());
         }
+        if (req.path == "/api/places") {
+            std::ostringstream os;
+            os << "{\"ok\":true,\"places\":[";
+            const std::vector<Place> &places = graph.places();
+            for (size_t i = 0; i < places.size(); ++i)
+                os << (i ? "," : "") << "{\"id\":\"" << jsonEscape(places[i].id) << "\",\"title\":\""
+                   << jsonEscape(places[i].title) << "\",\"size\":" << places[i].nodes.size() << "}";
+            os << "]}";
+            return jsonResponse(os.str());
+        }
         std::string engine = getString(req, "engine", "dot");
         size_t limit = std::max<size_t>(1, getNumber(req, "limit", 300));
         if (req.path == "/api/query") {
@@ -284,6 +294,13 @@ namespace {
                     return errorResponse("Unknown component " + query);
                 sel.nodes = folded->componentVertices(c);
                 sel.message = folded->componentTitle(c) + ".";
+            } else if (mode == "place") { // a place of interest marked in the file: exactly its vertices
+                const std::vector<Place> &places = graph.places();
+                auto it = std::find_if(places.begin(), places.end(), [&](const Place &p) {return p.id == query;});
+                if (it == places.end())
+                    return errorResponse("Unknown place " + query);
+                sel.nodes = it->nodes;
+                sel.message = it->title;
             } else if (mode == "path") {
                 sel = graph.selectPath(query, radius, limit);
             } else {

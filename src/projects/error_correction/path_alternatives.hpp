@@ -60,13 +60,15 @@ namespace ag {
 //    The search stops when the next path costs more than max_cost or the best alternative + band_slack, and returns
 //    the alternatives within both limits.
 //    Cost 0 (the original itself, or a path spelling exactly its sequence) is never the best and is not returned.
-//    Both return nothing if they give up after max_steps paths.
+//    Both return nothing if they give up after max_steps paths, and then set *gave_up (if given) to true; otherwise
+//    they set it to false.
 
 //    Tip: the query is tip.truncSeq(). An alternative may end anywhere and is cut where its alignment to the whole query
 //    ends. A path and its extensions count as one route (its cheapest alignment).
     std::vector<AlignedAlternative> FindAlignedTipAlternatives(const GraphPath &tip, size_t max_cost,
                                                                const std::function<bool(const Edge &)> &isTraversable,
-                                                               const AlignedSearchParams &params = {});
+                                                               const AlignedSearchParams &params = {},
+                                                               bool *gave_up = nullptr);
 
 //    Bulge (closed, ending at vertex F): past the point where F's sequence starts, every route to F just spells F, so
 //    only the parts before it (inner parts) are aligned. An alternative ends where F's sequence starts, inside an edge
@@ -75,7 +77,8 @@ namespace ag {
 //    the inner parts.
     std::vector<AlignedAlternative> FindAlignedBulgeAlternatives(const GraphPath &bulge, size_t max_cost,
                                                                  const std::function<bool(const Edge &)> &isTraversable,
-                                                                 const AlignedSearchParams &params = {});
+                                                                 const AlignedSearchParams &params = {},
+                                                                 bool *gave_up = nullptr);
 
 //    Chooses among candidate corrections of an original sequence by edit distance. The candidate closest to the
 //    original (the winner, at distance dist[w]) wins if dist[w] is below the distance limit limit.at(|original|)
@@ -98,12 +101,14 @@ namespace ag {
 //        original (of size original_size); only the distances between the winner and the others are computed.
         size_t tournament(size_t original_size, const std::vector<AlignedAlternative> &alternatives) const;
 
+//        Candidates at this distance from an original of this size or farther never win.
+        size_t maxDist(size_t original_size) const;
+
     private:
         double divergence_factor;
         double min_diff_factor;
         DivergenceLimit limit;
 
-        size_t maxDist(size_t original_size) const;
         size_t tournamentOnDistances(size_t original_size, const std::vector<size_t> &dists,
                                      const std::vector<Sequence> &candidates) const;
     };

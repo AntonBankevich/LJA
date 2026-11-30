@@ -114,6 +114,36 @@ TEST(MultiplicityNetwork, FixedBoundaryFlow) {
     EXPECT_EQ(net.multiplicity(a.arc), 4u);
 }
 
+//    Arcs that may carry 0 units, and changes by two units: on a circle through L (2 copies), the parallel arcs Y
+//    (expected 2) and Z (expected 0) share L's two copies. Moving k copies from Y to Z costs 10 k^2 + k^2.
+TEST(MultiplicityNetwork, MinimumZeroAndTwoUnitChanges) {
+    MultiplicityNetwork net;
+    size_t l_in = net.addNode(), l_out = net.addNode();
+    size_t l = net.addLongArc(l_in, l_out, Costs(2, 6, 100));
+    auto quadratic = [](double expected, double weight) {
+        std::vector<double> res;
+        for (size_t m = 0; m <= 4; m++)
+            res.push_back(weight * (double(m) - expected) * (double(m) - expected));
+        return res;
+    };
+    size_t y_in = net.addNode(), y_out = net.addNode(), z_in = net.addNode(), z_out = net.addNode();
+    size_t y = net.addLongArc(y_in, y_out, quadratic(2, 10), 0);
+    size_t z = net.addLongArc(z_in, z_out, quadratic(0, 1), 0);
+    net.addFreeArc(l_out, y_in);
+    net.addFreeArc(l_out, z_in);
+    net.addFreeArc(y_out, l_in);
+    net.addFreeArc(z_out, l_in);
+    ASSERT_TRUE(net.solve());
+    EXPECT_EQ(net.multiplicity(l), 2u);
+    EXPECT_EQ(net.multiplicity(y), 2u);
+    EXPECT_EQ(net.multiplicity(z), 0u);
+    EXPECT_NEAR(net.changeCost(y, -1, 1000), 10 + 1, 1e-6);
+    EXPECT_NEAR(net.changeCost(y, -2, 1000), 40 + 4, 1e-6);
+    EXPECT_NEAR(net.changeCost(z, 1, 1000), 1 + 10, 1e-6);
+    EXPECT_TRUE(std::isinf(net.changeCost(z, -1, 1000)));
+    EXPECT_TRUE(std::isinf(net.changeCost(y, -2, 40)));
+}
+
 //    Non-convex costs are convexified: a cost dip at 3 between higher costs still yields a consistent answer.
 TEST(MultiplicityNetwork, NonConvexCostsAreConvexified) {
     MultiplicityNetwork net;

@@ -46,6 +46,10 @@ class Sequence {
     Sequence(size_t size, int)
             : from_(0), size_(size), rtl_(false), data_(new ManagedNuclBuffer(size_)) {}
 
+//    The cnt (1..STN) nucleotides of this sequence starting at pos, packed like a word of NuclBuffer (the first one in
+//    the lowest bits), for forward and reverse-complement views alike. The bits above them are zero.
+    NuclBuffer::ST packed(size_t pos, size_t cnt) const;
+
     //Low level constructor. Handle with care.
     Sequence(const Sequence &seq, size_t from, size_t size, bool rtl)
             : from_(from), size_(size), rtl_(rtl), data_(seq.data_) {
@@ -178,20 +182,8 @@ public:
     }
 
 
-    bool operator==(const Sequence &that) const {
-        if (size_ != that.size_)
-            return false;
-
-        if (data_ == that.data_ && from_ == that.from_ && rtl_ == that.rtl_)
-            return true;
-
-        for (size_t i = 0; i < size_; ++i) {
-            if (this->operator[](i) != that[i]) {
-                return false;
-            }
-        }
-        return true;
-    }
+//    Compares a word of nucleotides at a time.
+    bool operator==(const Sequence &that) const;
 
     bool operator<(const Sequence &other) const {
         for (size_t i = 0; i < size_; ++i) {
@@ -233,6 +225,8 @@ public:
     inline Sequence Subseq(size_t from) const; // up to size_ by default
 
     Sequence operator+(const Sequence &s) const;
+//    Writes this sequence into dst starting at nucleotide dst_pos, a word of nucleotides at a time.
+    void copyTo(NuclBuffer &dst, size_t dst_pos) const;
 
     inline Sequence operator*(size_t mult) const;
 

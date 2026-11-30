@@ -72,6 +72,7 @@ public:
 //    Writes cnt (1..STN) nucleotides packed as by getBits at pos, leaving the other nucleotides unchanged.
     void setBits(size_t pos, size_t cnt, ST bits);
     const ST *data() const { return _data; }
+    ST *data() { return _data; }
     size_t size() const {return _size;}
     virtual ~NuclBuffer() {delete[] _data;}
 };
@@ -273,6 +274,8 @@ public:
     bool empty() const {return left == right;}
     std::string str() const;
     bool operator==(const NuclDeck &other) const;
+//    A total order consistent with ==, for sorting (by size, then by the packed nucleotides; not lexicographic).
+    bool operator<(const NuclDeck &other) const;
     template<class S>
     bool startsWith(const S &other) const;
     template<class S>

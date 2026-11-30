@@ -97,7 +97,16 @@ namespace ag {
         DLLPathPosition insertAfter(Vertex &vertex, DLLPathPosition pos, AlignmentFragment fragment);
 //        The cases of fireReplacePath: a path merged into a single vertex (mergePath, flip), and extendVertex.
         void mergeIntoDominant(const PathReplacement &replacement);
-        void relocate(const PathReplacement &replacement);
+//        extendVertex replaces x by v = x + t (P = x -> w, Q = v -> w, t the tail of x -> w; fired also as its rc,
+//        P = w -> x, Q = w -> v, v = t + x) or, for a self-rc x, by v = rc(t) + x + t (P = u -> x -> w,
+//        Q = u -> v -> w). Unlike a merge, v has bases that were in no old vertex, spelled only by the edges of P.
+//        Fragments on x move to v at x's position in v; fragments on the edges at x move to their replacements, which are
+//        as long or longer by the new bases at the end (into v) or at the start (out of v). A contig gets the new bases
+//        only where it ran through them: a fragment entering x that was linked to the next one is extended towards v's
+//        end, a fragment leaving x that was linked from the previous one back towards v's start, each by as many new
+//        bases as that neighbour covers (the contig may end or leave the graph inside them). Where the neighbour covers
+//        them all, linked fragments stay linked.
+        void extendFragments(const PathReplacement &replacement);
 
 //        When the edge of the fragment at pos is deleted, its uncut start (finish) vertex stays in the path as an inner
 //        fragment, unless the neighbouring fragment already covers it.
@@ -108,6 +117,7 @@ namespace ag {
         bool hasRecords(const Edge &edge) const {return edge_map.contains(edge.getId());}
 
         std::ostream *log_stream = nullptr;
+        bool log_all_changes = false;
 //        Serializes writes to log_stream from threads changing different contigs' paths.
         std::unique_ptr<std::mutex> log_lock = std::make_unique<std::mutex>();
         std::unique_ptr<PathDrawer> drawer;
@@ -135,14 +145,16 @@ namespace ag {
     public:
         DLLAlignmentStorage(ResolutionFire &fire) : ResolutionListener(fire, "DLLAlignmentStorage"){}
 
-//        Debug aid: prints the current path of every already-tracked contig (the baseline to diff
-//        future output against), then, while logging stays on, every subsequent path mutation gets
-//        printed too (contig id followed by its full current fragment sequence). No-op (detach()'d
-//        storages never receive fire* calls, so there is nothing to log) unless actively attached.
-        void startLogging(std::ostream &out) {
+//        Debug aid: while logging is on, path changes that look wrong (consecutive edge fragments through a common
+//        vertex that are not linked) are printed with the changed part of the path. With all_changes, the current path
+//        of every tracked contig is printed first (the baseline to diff against) and every path change after it, which
+//        on long contigs is tens of GB. No-op (detach()'d storages never receive fire* calls) unless attached.
+        void startLogging(std::ostream &out, bool all_changes = false) {
             log_stream = &out;
-            for (Contig &contig : contigs)
-                logPath(contig, "initial");
+            log_all_changes = all_changes;
+            if (all_changes)
+                for (Contig &contig : contigs)
+                    logPath(contig, "initial");
         }
         void stopLogging() {log_stream = nullptr;}
 
@@ -191,6 +203,9 @@ namespace ag {
 //        pieces with gaps between them and need not cover the vertex. Each genome copy of a vertex is traversed once
 //        over both strands (by the vertex in one strand or by its rc in the other), so the number of traversals is the
 //        true multiplicity.
+//        Whether some contig path covers part of the vertex: an inner fragment on it, or a fragment of an incoming
+//        (outgoing) edge that reaches into the vertex, i.e. into the suffix (prefix) of the edge's full sequence.
+        bool isOnPath(const Vertex &vertex) const;
 //        Not const only because paths can not be iterated through a const reference.
         std::unordered_map<ConstVertexId, std::vector<VertexTraversal>> vertexTraversals();
 

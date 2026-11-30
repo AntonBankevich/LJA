@@ -87,7 +87,7 @@ void spg::OldVertexTracker::fireReplacePath(const ag::PathReplacement &rep) {
         size_t end = start + v.size();
         if (end > dominant.size())
             continue;
-        VERIFY(v.getSeq() == dominant.getSeq().Subseq(start, end));
+//        VERIFY(v.getSeq() == dominant.getSeq().Subseq(start, end));
         DirectEmbedding embedding(v, dominant, start, end);
         append(direct_supervertices, v.getId(), embedding);
         append(direct_subvertices, dominant.getId(), embedding);

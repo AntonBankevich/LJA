@@ -838,6 +838,10 @@ CoverageModel CoverageModel::Fit(logging::Logger &logger, const std::vector<std:
     return model;
 }
 
+double LongVertexMultiplicities::endCost(double length) const {
+    return EndCost(break_rate, length);
+}
+
 const MultiplicityEstimate *LongVertexMultiplicities::get(const Vertex &vertex) const {
     auto it = estimates.find(&vertex);
     return it == estimates.end() ? nullptr : &it->second;

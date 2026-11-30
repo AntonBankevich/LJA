@@ -12,6 +12,47 @@
 
 
 namespace ag {
+    class AssemblyGraph;
+
+//    A segment of vertex ids taken from a graph (AssemblyGraph::takeVertexBucket) for creating vertices in parallel,
+//    split into subbuckets of a fixed number of ids. A vertex added through a subbucket gets the subbucket's next id
+//    and is kept in the subbucket's own list instead of the graph's, so no lock is needed as long as each subbucket is
+//    used by one thread at a time. release() joins the lists and appends them to the graph: ids grow with the
+//    subbucket's index and within a subbucket, and exceed every id of the graph, so the graph stays sorted by id
+//    whatever order the subbuckets were filled in. While a bucket is taken, the graph accepts no other new vertices
+//    and removes no marked ones. A bucket must be released before it is destroyed.
+    class VertexBucket {
+    public:
+        class Subbucket {
+        public:
+            size_t size() const {return vertices.size();}
+        private:
+            Vertex::id_type next = 0;
+            Vertex::id_type end = 0;
+            std::list<Vertex> vertices;
+            friend class AssemblyGraph;
+            friend class VertexBucket;
+        };
+
+        VertexBucket(VertexBucket &&other) noexcept;
+        VertexBucket(const VertexBucket &) = delete;
+        VertexBucket &operator=(const VertexBucket &) = delete;
+        VertexBucket &operator=(VertexBucket &&) = delete;
+        ~VertexBucket();
+
+        Subbucket &operator[](size_t i) {return subbuckets[i];}
+//        The number of subbuckets; 0 once released.
+        size_t size() const {return subbuckets.size();}
+//        Joins the subbuckets' lists in parallel and appends them to the graph. Afterwards the bucket is empty.
+        void release(size_t threads);
+
+    private:
+        VertexBucket(AssemblyGraph &graph, Vertex::id_type first_id, size_t subbuckets, size_t subbucket_size);
+        AssemblyGraph *graph;
+        std::vector<Subbucket> subbuckets;
+        friend class AssemblyGraph;
+    };
+
 //    TODO: assume VertexData and EdgeData have default constructors. Remove them from addVertex, addEdge.
 //     Fill their contents in listeners instead.
 //TODO: Make marked vertex be considered deleted immidiately (e.g. run fireDeleteVertex)
@@ -29,6 +70,8 @@ namespace ag {
 //    TODO: replace with perfect hash map? It is parallel, maybe faster and compact.
         vertex_storage_type vertex_list;
         int maxVId = 0;
+//        Whether a VertexBucket is taken and not yet released.
+        bool bucket_taken = false;
 //        k of the DBG the graph was built from (0 if it was not built from a DBG). It is also the minimal size of a
 //        sample segment and the size of the sample segments when they are bundled together in a chunk.
         size_t k = 0;
@@ -50,6 +93,12 @@ namespace ag {
 //        type. Keeps the new edges non-corporeal while the listeners react (fireReplacePath) and the vertices of P that
 //        are not in Q are isolated and marked.
         void replacePathLockFree(const RAGraphPath &old_path, const RAGraphPath &new_path, size_t dominant_index);
+
+//        A new vertex spelling seq: through the subbucket if one is given, otherwise through addVertex.
+        Vertex &createVertex(const Sequence &seq, VertexBucket::Subbucket *sub);
+//        The end of VertexBucket::release: appends its joined list to vertex_list.
+        void acceptBucket(std::list<Vertex> &vertices);
+        friend class VertexBucket;
 
     protected:
         void setHash(ag::Vertex &v, hashing::htype hash) { v.hash = hash; }
@@ -79,15 +128,16 @@ namespace ag {
 //        Supregraph) extend it.
         virtual bool checkConsistency(std::ostream &os = std::cerr);
 
-        // This method resorves a chunk of Ids. In this case management of ids in thes segment is delegated to whomever
-        // requested this chunk. Imprtant for reproducibility of results.
-        // Ides reserved this way can can be used as parameters of addVertex.
-        // TODO: make all calls of addVertex with specified id only use reserved ids.
-        Vertex::id_type reserveVertexIds(size_t num);
+//        Takes the ids for subbuckets * subbucket_size new vertices (see VertexBucket). At most one bucket is taken at a
+//        time. A bucket without subbuckets takes nothing and needs no release.
+        VertexBucket takeVertexBucket(size_t subbuckets, size_t subbucket_size);
 
+//        Explicit ids are for loading saved graphs only; graph operations take a VertexBucket::Subbucket instead.
         Vertex &addVertexPair(VertexData data, typename Vertex::id_type id = 0);
         Vertex &addSelfRCVertex(VertexData data);
         Vertex &addVertex(const Sequence &seq, const VertexData &data, typename Vertex::id_type id = 0);
+//        Adds the vertex (and its rc) to the subbucket with the subbucket's next id. Lock-free for different subbuckets.
+        Vertex &addVertex(const Sequence &seq, const VertexData &data, VertexBucket::Subbucket &sub);
         Edge &addEdgeLockFree(Vertex &start, Vertex &end, const Sequence &tseq, const Sequence &rctseq, EdgeData data, EdgeIdType eid = {}, EdgeIdType rcid = {});
         void removeEdgeLockFree(Edge &edge);
         void resetEdgeCodes(logging::Logger &logger, size_t threads);//        TODO: this should be run in parallel
@@ -99,16 +149,19 @@ namespace ag {
 //        and marked). A replaced p0 must have out-degree 1, and its incoming edges y -> p0 become y -> D; a replaced pn
 //        must have in-degree 1, and its outgoing edges pn -> z become D -> z; both inherit their types. Inner vertices
 //        must have no other edges. A cycle (p0 = pn) is merged without its last edge, which becomes the loop D -> D, as
-//        does an edge pn -> p0 when both ends are replaced. Returns D.
-        Vertex &mergePathLockFree(const GraphPath &path, Vertex::id_type id = 0);
+//        does an edge pn -> p0 when both ends are replaced. Returns D. A new D is created through sub if it is given.
+        Vertex &mergePathLockFree(const GraphPath &path, VertexBucket::Subbucket *sub = nullptr);
         GraphPath splitEdge(Edge &edge, const std::vector<EdgePosition> &split_positions);//        TODO: this should run in parallel
         //SPG specific
-        Vertex &edgeToSupreVertex(Edge &edge, Vertex::id_type id = 0);
-        Vertex &edgeToSupreVertexLockFree(Edge &edge, Vertex::id_type id = 0);
+        Vertex &edgeToSupreVertex(Edge &edge, VertexBucket::Subbucket *sub = nullptr);
+        Vertex &edgeToSupreVertexLockFree(Edge &edge, VertexBucket::Subbucket *sub = nullptr);
 //        Requires suffix edges into core, prefix edges out of it, and sample segments on every neighbour of core. A pair
 //        with a single partner on either side becomes a direct edge; only pairs with several partners on both sides get
-//        a new vertex (which then gets a resolution sample).
-        ag::VertexResolutionResult resolveCoreVertex(Vertex &core, const VertexResolutionPlan &resolution); //TODO:: this should run in parallel
+//        a new vertex (which then gets a resolution sample). New vertices (at most one per pair of
+//        resolution.connectionsUnique()) are created through sub if it is given.
+//        Lock-free: cores whose closed neighbourhoods are disjoint up to rc can be resolved in parallel.
+        ag::VertexResolutionResult resolveCoreVertex(Vertex &core, const VertexResolutionPlan &resolution,
+                                                     VertexBucket::Subbucket *sub = nullptr);
         Vertex &mergeLoop(const GraphPath &path); //TOOD: implement
 //        Flips core = inc.getFinish() into u = inc.getStart() along the suffix edge inc, the only edge into core:
 //        every core -> w becomes u -> w and core is isolated and marked (the merge of inc). core may have any
@@ -121,8 +174,8 @@ namespace ag {
 //        A self-rc x is extended both ways, so that v is self-rc too: its only incoming edge is w.rc() -> x, the rc of
 //        suffix_edge, and v spells w.rc() -> x -> w (x extended to the start of w.rc() and to the end of w); the path
 //        becomes the prefix edge w.rc() -> v followed by the suffix edge v -> w, its rc. Requires w != w.rc().
-//        Returns v.
-        Vertex &extendVertexLockFree(Edge &suffix_edge, Vertex::id_type id = 0);
+//        Returns v, created through sub if it is given.
+        Vertex &extendVertexLockFree(Edge &suffix_edge, VertexBucket::Subbucket *sub = nullptr);
 
 //-------------------Derived graph operations. These call core graph operations.-------------------------
         Vertex &addVertex(const Sequence &seq, typename Vertex::id_type id = Vertex::id_type()) {return addVertex(seq, {}, id);}
@@ -150,7 +203,7 @@ namespace ag {
 //        that edge is returned unchanged. The check is done under the lock, since other threads merging paths from the
 //        same ends change their edge lists.
         Edge &mergePathToEdge(const GraphPath &path);
-        Vertex &mergePath(const GraphPath &path, Vertex::id_type id = 0);
+        Vertex &mergePath(const GraphPath &path, VertexBucket::Subbucket *sub = nullptr);
         Vertex &flipVertex(Edge &inc);
 //        Makes every edge into core (on both strands) a suffix edge: its start is replaced by itself extended to the end
 //        of core (extendVertex; a self-rc start is extended both ways). Returns old edge id -> the edge now

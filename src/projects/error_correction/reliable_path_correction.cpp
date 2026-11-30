@@ -15,38 +15,60 @@ namespace ag {
 //        similarity to the original (same rule tournament_correction.cpp uses for coverage-based
 //        alternatives, on the distances the search computed); keeps the original if the search found
 //        nothing or the tournament is inconclusive.
-        std::pair<GraphPath, std::string> chooseAlternative(const GraphPath &original,
-                                                             std::vector<AlignedAlternative> &alternatives,
-                                                             const Tournament &tournament) {
+        PartCorrection chooseAlternative(const GraphPath &original, std::vector<AlignedAlternative> &alternatives,
+                                         bool gave_up, size_t max_cost, const Tournament &tournament) {
+            PartCorrection res{original, "", PartOutcome::no_alternative};
+            res.max_cost = max_cost;
+            res.alternatives = alternatives.size();
+            for (const AlignedAlternative &a: alternatives) {
+                if (a.cost < res.best_cost) {
+                    res.second_cost = res.best_cost;
+                    res.best_cost = a.cost;
+                } else if (a.cost < res.second_cost) {
+                    res.second_cost = a.cost;
+                }
+            }
+            if (gave_up) {
+                res.outcome = PartOutcome::search_gave_up;
+                return res;
+            }
             if (alternatives.empty())
-                return {original, ""};
+                return res;
             size_t winner = 0;
-            std::string message = "s";
+            res.outcome = PartOutcome::single;
+            res.message = "s";
             if (alternatives.size() > 1) {
                 winner = tournament.tournament(original.truncLen(), alternatives);
-                if (winner == size_t(-1))
-                    return {original, ""};
-                message = "m";
+                if (winner == size_t(-1)) {
+                    res.outcome = res.best_cost >= tournament.maxDist(original.truncLen()) ?
+                                  PartOutcome::too_divergent : PartOutcome::ambiguous;
+                    res.message = "";
+                    return res;
+                }
+                res.outcome = PartOutcome::tournament;
+                res.message = "m";
             }
-            return {std::move(alternatives[winner].path), message};
+            res.path = std::move(alternatives[winner].path);
+            return res;
         }
     }
 
-    std::pair<GraphPath, std::string> ReliablePathCorrector::correctSegment(const GraphPath &segment) {
+    PartCorrection ReliablePathCorrector::correctSegment(const GraphPath &segment) {
         VERIFY(segment.startClosed());
         VERIFY(segment.endClosed());
         const size_t inner_len = std::max(segment.truncLen(), segment.getFinish().size()) - segment.getFinish().size();
+        const size_t max_cost = search_params.divergence.at(inner_len);
+        bool gave_up = false;
         std::vector<AlignedAlternative> alternatives = FindAlignedBulgeAlternatives(
-                segment, search_params.divergence.at(inner_len), isTraversable, search_params);
-        return chooseAlternative(segment, alternatives, tournament);
+                segment, max_cost, isTraversable, search_params, &gave_up);
+        return chooseAlternative(segment, alternatives, gave_up, max_cost, tournament);
     }
 
-    std::pair<GraphPath, std::string> ReliablePathCorrector::correctTip(const GraphPath &tip) {
-        if (tip.getFinish().getInnerId() == 690616 || tip.getFinish().size() == 6772) {
-            std::cout << "found" << std::endl;
-        }
+    PartCorrection ReliablePathCorrector::correctTip(const GraphPath &tip) {
+        const size_t max_cost = search_params.divergence.at(tip.truncLen());
+        bool gave_up = false;
         std::vector<AlignedAlternative> alternatives = FindAlignedTipAlternatives(
-                tip, search_params.divergence.at(tip.truncLen()), isTraversable, search_params);
-        return chooseAlternative(tip, alternatives, tournament);
+                tip, max_cost, isTraversable, search_params, &gave_up);
+        return chooseAlternative(tip, alternatives, gave_up, max_cost, tournament);
     }
 }

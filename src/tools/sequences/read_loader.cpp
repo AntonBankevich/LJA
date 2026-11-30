@@ -73,7 +73,9 @@ std::unique_ptr<ReadSource> ReadLoader::open(const std::experimental::filesystem
     return source;
 }
 
+//    The default number of threads is set for the loader's parallel regions and restored at the end.
 size_t ReadLoader::process(const Library &lib, const Task &task, const std::function<void(size_t)> &before_batch) {
+    const int previous_threads = omp_get_max_threads();
     omp_set_num_threads(int(threads));
     std::vector<ThreadBuffers> buffers(threads);
     ReadBuffer cur(buffer_size);
@@ -130,6 +132,7 @@ size_t ReadLoader::process(const Library &lib, const Task &task, const std::func
     }
     if (empty > 0)
         logger.info() << "Skipped " << empty << " reads with empty sequence" << std::endl;
+    omp_set_num_threads(previous_threads);
     return total;
 }
 

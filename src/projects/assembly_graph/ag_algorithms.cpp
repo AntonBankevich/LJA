@@ -83,7 +83,7 @@ namespace ag {
                     processLoop(result, start);
                 };
         processObjects(graph.vertices().begin(), graph.vertices().end(), logger, threads, loopTask);
-        return result.collect();
+        return result.collectUnique();
     }
 
 //    An unbranching path ends at junctions and its inner vertices belong to it alone (an isolated cycle touches no other
@@ -95,27 +95,52 @@ namespace ag {
     std::vector<std::vector<size_t>>
     IndependentPathBuckets(logging::Logger &logger, size_t threads, const std::vector<GraphPath> &paths) {
         logger.trace() << "Splitting " << paths.size() << " paths into independent buckets" << std::endl;
+        std::vector<std::vector<ConstVertexId>> ends(paths.size());
         omp_set_num_threads(threads);
-        const size_t n = paths.size();
-        auto canonical = [](const Vertex &v) {return v.isCanonical() ? v.getId() : v.rc().getId();};
-        std::vector<std::pair<ConstVertexId, size_t>> ends(2 * n);
 #pragma omp parallel for schedule(static)
-        for (size_t i = 0; i < n; i++) {
-            ends[2 * i] = {canonical(paths[i].getStart()), i};
-            ends[2 * i + 1] = {canonical(paths[i].getFinish()), i};
-        }
-        __gnu_parallel::sort(ends.begin(), ends.end());
-        std::vector<std::vector<size_t>> conflicts(n);
-        for (size_t from = 0, to = 0; from < ends.size(); from = to) {
-            while (to < ends.size() && ends[to].first == ends[from].first)
+        for (size_t i = 0; i < paths.size(); i++)
+            ends[i] = {paths[i].getStart().getId(), paths[i].getFinish().getId()};
+        return IndependentTaskBuckets(logger, threads, ends);
+    }
+
+//    Pairs (canonical vertex, task) are sorted in parallel; tasks with the same vertex conflict. The conflicts (task,
+//    other task) are collected from each vertex's group of pairs and sorted, so each task's conflicts are adjacent.
+//    Buckets are the color classes of the conflict graph.
+    std::vector<std::vector<size_t>>
+    IndependentTaskBuckets(logging::Logger &logger, size_t threads, const std::vector<std::vector<ConstVertexId>> &touched) {
+        omp_set_num_threads(threads);
+        const size_t n = touched.size();
+        ParallelRecordCollector<std::pair<ConstVertexId, size_t>> pair_collector(threads);
+#pragma omp parallel for schedule(static)
+        for (size_t i = 0; i < n; i++)
+            for (ConstVertexId vid : touched[i])
+                pair_collector.emplace_back(vid->isCanonical() ? vid : ConstVertexId(vid->rc().getId()), i);
+        const std::vector<std::pair<ConstVertexId, size_t>> pairs = pair_collector.collectUnique();
+        ParallelRecordCollector<std::pair<size_t, size_t>> conflict_collector(threads);
+#pragma omp parallel for schedule(static)
+        for (size_t from = 0; from < pairs.size(); from++) {
+            if (from > 0 && pairs[from - 1].first == pairs[from].first)
+                continue;
+            size_t to = from;
+            while (to < pairs.size() && pairs[to].first == pairs[from].first)
                 to++;
             for (size_t a = from; a < to; a++)
                 for (size_t b = from; b < to; b++)
-                    if (ends[a].second != ends[b].second)
-                        conflicts[ends[a].second].push_back(ends[b].second);
+                    if (pairs[a].second != pairs[b].second)
+                        conflict_collector.emplace_back(pairs[a].second, pairs[b].second);
+        }
+        const std::vector<std::pair<size_t, size_t>> conflict_pairs = conflict_collector.collectUnique();
+        std::vector<std::vector<size_t>> conflicts(n);
+#pragma omp parallel for schedule(static)
+        for (size_t from = 0; from < conflict_pairs.size(); from++) {
+            if (from > 0 && conflict_pairs[from - 1].first == conflict_pairs[from].first)
+                continue;
+            std::vector<size_t> &list = conflicts[conflict_pairs[from].first];
+            for (size_t to = from; to < conflict_pairs.size() && conflict_pairs[to].first == conflict_pairs[from].first; to++)
+                list.push_back(conflict_pairs[to].second);
         }
         std::vector<std::vector<size_t>> buckets = ParallelColorClasses(threads, conflicts);
-        logger.trace() << "Split paths into " << buckets.size() << " buckets" << std::endl;
+        logger.trace() << "Split " << n << " tasks into " << buckets.size() << " buckets" << std::endl;
         return buckets;
     }
 

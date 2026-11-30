@@ -209,3 +209,16 @@ bool NuclDeck::operator==(const NuclDeck &other) const {
     }
     return true;
 }
+
+bool NuclDeck::operator<(const NuclDeck &other) const {
+    if (size() != other.size())
+        return size() < other.size();
+    for (size_t i = 0; i < size(); i += NuclBuffer::STN) {
+        size_t cnt = std::min(NuclBuffer::STN, size() - i);
+        const auto bits = readBits(left + int(i), cnt);
+        const auto other_bits = other.readBits(other.left + int(i), cnt);
+        if (bits != other_bits)
+            return bits < other_bits;
+    }
+    return false;
+}

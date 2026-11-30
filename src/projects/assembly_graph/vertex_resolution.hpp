@@ -73,6 +73,8 @@ namespace ag {
         bool outConnected() const;
         bool allConnected() const;
         IterableStorage<std::vector<InOutEdgePair>::const_iterator> connections() const;
+//        The connections, one of each rc pair: at a self-rc core (a, b) and (b.rc(), a.rc()) are the same connection,
+//        so only the one with a.id <= b.rc().id is listed (equality: a pair that is its own rc, listed once).
         IterableStorage<SkippingIterator<std::vector<InOutEdgePair>::const_iterator>> connectionsUnique() const;
     };
 

@@ -19,6 +19,22 @@ namespace {
         ASSERT_FALSE(al.empty());
         dll.addContig(genome, al);
     }
+
+//    Short pieces of the genome at random positions as further contigs ("piece<i>"): their paths end anywhere, also
+//    inside sequence that later operations add to vertices.
+    void AddPieces(ag::DLLAlignmentStorage &dll, RandomDBG &rdbg, size_t count, uint32_t seed) {
+        dbg::KmerIndex index(rdbg.dbg);
+        index.fillAnchors(QuietLogger(), 1, rdbg.dbg, 2);
+        std::mt19937 rng(seed);
+        for (size_t i = 0; i < count; i++) {
+            size_t len = 30 + rng() % 51;
+            size_t pos = rng() % (rdbg.genome.size() - len);
+            Contig piece(Sequence(rdbg.genome.substr(pos, len)), "piece" + std::to_string(i));
+            std::vector<ag::AlignmentChain<Contig, ag::Edge>> al = index.carefulAlign(piece);
+            if (!al.empty())
+                dll.addContig(piece, al);
+        }
+    }
 }
 
 TEST(DLLPathStorage, SplitEdge) {
@@ -244,20 +260,22 @@ namespace {
             if (at_genome_end)
                 continue;
             checked++;
+//            Only the genome's own paths (other contigs, such as pieces, add traversals of their own).
+            std::vector<ag::DLLAlignmentStorage::VertexTraversal> genome_traversals;
             auto it = traversals.find(v.getId());
-//            A traversal cut by a path end may be a partial copy of the vertex at a genome end, which FindAll does not see.
-            size_t found = it == traversals.end() ? 0 : std::count_if(it->second.begin(), it->second.end(),
-                    [&](const ag::DLLAlignmentStorage::VertexTraversal &t) {return !t.at_end || t.covered == label.size();});
-            std::stringstream details;
             if (it != traversals.end())
                 for (const ag::DLLAlignmentStorage::VertexTraversal &t : it->second)
-                    details << " (" << t.contig->getInnerId() << ", covered " << t.covered << ", at end " << t.at_end
-                            << ")";
+                    if (t.contig->getInnerId() == "genome" || t.contig->getInnerId() == "-genome")
+                        genome_traversals.push_back(t);
+//            A traversal cut by a path end may be a partial copy of the vertex at a genome end, which FindAll does not see.
+            size_t found = std::count_if(genome_traversals.begin(), genome_traversals.end(),
+                    [&](const ag::DLLAlignmentStorage::VertexTraversal &t) {return !t.at_end || t.covered == label.size();});
+            std::stringstream details;
+            for (const ag::DLLAlignmentStorage::VertexTraversal &t : genome_traversals)
+                details << " (" << t.contig->getInnerId() << ", covered " << t.covered << ", at end " << t.at_end << ")";
             EXPECT_EQ(found, occurrences.size()) << stage << " vertex " << v.getId() << " of length " << label.size()
                                                  << ":" << details.str();
-            if (it == traversals.end())
-                continue;
-            for (const ag::DLLAlignmentStorage::VertexTraversal &t : it->second)
+            for (const ag::DLLAlignmentStorage::VertexTraversal &t : genome_traversals)
                 if (!t.at_end)
                     EXPECT_EQ(t.covered, label.size()) << stage << " vertex " << v.getId();
         }
@@ -284,4 +302,66 @@ TEST(DLLPathStorage, TraversalsAreTrueMultiplicity) {
         FlipAll(spg);
         CheckTraversals(spg, dll, genome, "seed=" + std::to_string(seed) + " after resolution, merges and flips");
     }
+}
+
+namespace {
+//    Consecutive edge fragments of the path through a common vertex that are not linked (the contig runs on through
+//    the vertex, so they should be).
+    size_t UnlinkedThroughVertex(ag::DLLAlignmentPath &path) {
+        size_t res = 0;
+        const ag::AlignmentFragment *prev = nullptr;
+        for (const ag::AlignmentFragment &f : path) {
+            if (prev != nullptr && prev->isEdgeSegment() && f.isEdgeSegment() &&
+                    prev->edge->getFinish() == f.edge->getStart() && !prev->isLinked(f))
+                res++;
+            prev = &f;
+        }
+        return res;
+    }
+}
+
+// extendVertex adds bases that were in no old vertex. The genome path must take them exactly where it ran through
+// them: after extending the starts of all edges into every core (ExtendAdjacent, as resolveVertex does first), the
+// path stays consistent, linked through every vertex, and still traverses every vertex once per occurrence.
+TEST(DLLPathStorage, ExtendAdjacentKeepsPathLinked) {
+    size_t extended = 0;
+    for (uint32_t seed = 1; seed <= 10; seed++) {
+        RandomDBG rdbg(RandomGenome(400, seed), 5);
+        const std::string genome = rdbg.genome;
+        std::unique_ptr<spg::Supregraph> spg_holder;
+        ag::DLLAlignmentStorage dll(rdbg.dbg);
+        AddGenome(dll, rdbg);
+        AddPieces(dll, rdbg, 30, seed);
+        ag::MergeAllToEdges(QuietLogger(), 1, rdbg.dbg);
+        rdbg.dbg.disableHashing();
+        spg_holder.reset(new spg::Supregraph(spg::Supregraph::FromDBG(QuietLogger(), 1, std::move(rdbg.dbg))));
+        spg::Supregraph &spg = *spg_holder;
+        ResolveByGenome(spg, dll.getPath("genome"), 5);
+        spg::MergeAllSPG(QuietLogger(), 1, spg);
+        const std::string stage = "seed=" + std::to_string(seed);
+        ASSERT_EQ(UnlinkedThroughVertex(dll.getPath("genome")), 0u) << stage << " before extension";
+        std::vector<ag::VertexId> cores;
+        for (ag::Vertex &v : spg.vertices())
+            if (v.isCanonical() && v != v.rc() && v.isCore() && v.inDeg() > 1 && v.outDeg() > 1)
+                cores.push_back(v.getId());
+        for (ag::VertexId core : cores) {
+            if (core->marked() || !core->isCore() || core->inDeg() < 2 || core->outDeg() < 2)
+                continue;
+            bool all_suffix = true;
+            for (ag::Vertex &side : {std::ref(*core), std::ref(core->rc())})
+                for (ag::Edge &e : side.incoming())
+                    all_suffix = all_suffix && e.isSuffix();
+            if (all_suffix)
+                continue;
+            spg.ExtendAdjacent(*core);
+            extended++;
+        }
+        spg.removeMarked();
+        std::stringstream ss;
+        ASSERT_TRUE(dll.checkConsistency(ss)) << stage << " after extension\n" << ss.str();
+        EXPECT_EQ(UnlinkedThroughVertex(dll.getPath("genome")), 0u) << stage << " after extension";
+        EXPECT_EQ(UnlinkedThroughVertex(dll.getPath("-genome")), 0u) << stage << " after extension, rc";
+        CheckTraversals(spg, dll, genome, stage + " after extension");
+    }
+    EXPECT_GT(extended, 0u);
 }

@@ -64,10 +64,22 @@ namespace spg {
 //    isolated cycle is merged as is.
     ag::GraphPath MergeablePath(const ag::GraphPath &path);
 //    Merges MergeablePath(path). Returns the merged vertex.
-    ag::Vertex &MergePathOrLoop(const ag::GraphPath &path, Supregraph &graph, ag::Vertex::id_type id = 0);
+    ag::Vertex &MergePathOrLoop(const ag::GraphPath &path, Supregraph &graph);
+//    The maximal unbranching path through a non-junction vertex: from junction to junction (possibly through the rc of
+//    its start), or the isolated cycle starting at the vertex.
+    ag::GraphPath UnbranchingPathThrough(ag::Vertex &vertex);
 //    Merges the unbranching path (or cycle) through the non-junction vertex with MergePathOrLoop. Returns the merged
 //    vertex. Single-threaded.
     ag::Vertex &MergeUnbranching(logging::Logger &logger, Supregraph &graph, ag::Vertex &vertex);
+//    The unbranching paths through the given vertices (UnbranchingPathThrough), each path once, in an order that depends
+//    only on the graph and the set of starts. Junctions and marked vertices among the starts give no path.
+    std::vector<ag::GraphPath> UnbranchingPathsThrough(logging::Logger &logger, size_t threads,
+                                                       const std::vector<ag::VertexId> &starts);
+//    Merges distinct maximal unbranching paths (from AllUnbranchingPaths or UnbranchingPathsThrough) with
+//    MergePathOrLoop, in parallel over independent buckets, with ids reserved for the whole batch. Returns the merged
+//    vertex of each path. Replaced vertices are only marked; the caller runs removeMarked.
+    std::vector<ag::VertexId> MergeUnbranchingPaths(logging::Logger &logger, size_t threads, Supregraph &graph,
+                                                    const std::vector<ag::GraphPath> &paths);
     void MergeAllSPG(logging::Logger &logger, size_t threads, Supregraph &graph);
 //    Only removes outer vertices. It is iterative and removes unsupported vertices outer layer by outer layer.
     size_t SimpleRemoveUncovered(logging::Logger &logger, size_t threads, Supregraph &spg);

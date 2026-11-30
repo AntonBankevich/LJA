@@ -26,9 +26,10 @@ namespace ag {
 
         size_t addNode();
         size_t nodeCount() const {return node_count;}
-//        costs[i] is the cost of multiplicity i + 1; the arc can not carry more than costs.size() units. costs must not be
-//        empty. Costs are replaced by their lower convex hull so that unit arcs with non-decreasing costs represent them.
-        size_t addLongArc(size_t from, size_t to, const std::vector<double> &costs);
+//        costs[i] is the cost of multiplicity min_multiplicity + i (min_multiplicity is 0 or 1); the arc can not carry
+//        more than min_multiplicity + costs.size() - 1 units. costs must not be empty. Costs are replaced by their lower
+//        convex hull so that unit arcs with non-decreasing costs represent them.
+        size_t addLongArc(size_t from, size_t to, const std::vector<double> &costs, size_t min_multiplicity = 1);
 //        Cost 0, unbounded capacity. Returns an arc id usable with flow().
         size_t addFreeArc(size_t from, size_t to);
         size_t addStart(size_t node, double cost);
@@ -36,18 +37,26 @@ namespace ag {
 //        Exactly amount units enter the network at node (from S) or leave it at node (to T).
         void addFixedStart(size_t node, size_t amount);
         void addFixedEnd(size_t node, size_t amount);
+//        Up to max_amount units, at no cost.
+        void addBoundedStart(size_t node, size_t max_amount);
+        void addBoundedEnd(size_t node, size_t max_amount);
 
 //        Returns false if there is no feasible circulation (can not happen when every node with a fixed arc or a long arc
 //        endpoint also has start and end arcs).
         bool solve();
 
         size_t multiplicity(size_t long_arc) const;
-        size_t maxMultiplicity(size_t long_arc) const {return long_arcs[long_arc].increments.size() + 1;}
+        size_t maxMultiplicity(size_t long_arc) const {
+            return long_arcs[long_arc].min_multiplicity + long_arcs[long_arc].increments.size();
+        }
 //        Flow on a free, start or end arc (ids returned by the add methods).
         size_t flow(size_t arc) const;
+//        Without the constant cost of multiplicity 0 of arcs with minimum 0.
         double totalCost() const;
-//        Minimal increase of total cost if the long arc carries one unit more / less. INF if impossible (multiplicity
-//        cap reached, multiplicity 1, or no way to reroute) or if the cost exceeds max_cost.
+//        Minimal increase of total cost if the long arc carries units more (units > 0) or -units fewer (units < 0),
+//        everything else free to adjust: successive cheapest residual cycles through the arc, each on the residual graph
+//        left by the previous ones. INF if impossible (multiplicity bounds, or no way to reroute) or above max_cost.
+        double changeCost(size_t long_arc, int units, double max_cost) const;
         double increaseCost(size_t long_arc, double max_cost) const;
         double decreaseCost(size_t long_arc, double max_cost) const;
 
@@ -60,20 +69,18 @@ namespace ag {
             int64_t cost;
             size_t owner;  // long arc id for unit arcs of long arcs, NO_OWNER otherwise
         };
+        static constexpr size_t NO_OWNER = size_t(-1);
+        static constexpr size_t NO_ARC = size_t(-1);
         struct LongArc {
             size_t from;
             size_t to;
-            size_t base;  // arc with exactly one unit: multiplicity is at least 1
-            std::vector<size_t> increments;  // unit arcs for multiplicities 2, 3, ...; non-decreasing costs
+            size_t base;  // arc with exactly one unit if the multiplicity is at least 1, NO_ARC otherwise
+            size_t min_multiplicity;
+            std::vector<size_t> increments;  // unit arcs above the minimum; non-decreasing costs
         };
-        static constexpr size_t NO_OWNER = size_t(-1);
 
         size_t addArc(size_t from, size_t to, int64_t lower, int64_t upper, int64_t cost, size_t owner);
         int64_t scaled(double cost) const;
-        int64_t reducedCost(const Arc &arc) const;
-//        Cheapest path from -> to in the residual graph by reduced costs, not using arcs owned by excluded_owner.
-//        Returns -1 if there is none within limit.
-        int64_t residualDistance(size_t from, size_t to, size_t excluded_owner, int64_t limit) const;
 
         double cost_scale;
         size_t node_count = 2;  // 0 = S, 1 = T
@@ -83,8 +90,8 @@ namespace ag {
         std::vector<LongArc> long_arcs;
         std::vector<int64_t> flows;
         std::vector<int64_t> potentials;
-//        node -> (arc, forward) for every arc with residual capacity leaving node; built by solve()
-        std::vector<std::vector<std::pair<size_t, bool>>> residual;
+//        node -> (arc, forward) for every arc at node, both directions; built by solve()
+        std::vector<std::vector<std::pair<size_t, bool>>> adjacency;
         bool solved = false;
     };
 }

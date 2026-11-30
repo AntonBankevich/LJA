@@ -6,6 +6,8 @@
 #include "assembly_graph/dll_path_storage.hpp"
 #include "coverage_tracker.hpp"
 #include "loop_resolution.hpp"
+#include "dbg/graph_modification.hpp"
+#include "error_correction/precorrection.hpp"
 
 void spg::CleanSupregraph(ag::AssemblyGraph &dbg) {
     std::vector<VertexId> ends;
@@ -61,9 +63,20 @@ spg::ConstructSupregraphFromRawInput(logging::Logger &logger, size_t threads, co
     dbg::SparseDBG dbg = graph_gfa.empty() ? DBGPipeline(logger, hasher, w, reads_files, dir, threads) :
                          dbg::LoadDBGFromEdgeSequences(logger, threads, graph_gfa, hasher);
     logger.info() << "Loading reads" << std::endl;
+//    Edge coverage is tracked only for the precorrection below.
     dbg::DBGAlignedReadStorage dbg_storage = dbg::DBGAlignedReadStorage::Load(logger, threads,
                                                                               reads_files + extra_reads_files, dbg,
-                                                                              false);
+                                                                              true);
+//    The primitive first correction of the old pipeline (as at the start of dbg::CoverageEC): reads are rerouted from
+//    edges of coverage 1 to edges of coverage at least 4, uncovered edges are removed and the edge codes are reset.
+    logger.info() << "Precorrecting reads on the de Bruijn graph" << std::endl;
+    Precorrector precorrector(
+            [](const ag::Edge &e) { return e.getCoverage() >= 4 || e.is_reliable; },
+            [](const ag::Edge &e) { return e.getCoverage() == 1; });
+    ag::ErrorCorrectionEngine(precorrector).run(logger, threads, dbg, dbg_storage);
+    dbg::RemoveUncovered(logger, threads, dbg, {&dbg_storage.getReads()});
+    dbg.resetEdgeCodes(logger, threads);
+    dbg_storage.stopTrackCoverage();
 //    Attached to dbg (not the Supregraph it becomes) so it observes the edgeToSupreVertex conversions too.
     ag::DLLAlignmentStorage path_storage(dbg);
     if (debug) {
@@ -119,8 +132,7 @@ spg::RunMultiplexing(logging::Logger &logger, size_t threads, const std::experim
     logger.info() << "Multiplexing" << std::endl;
 //    ChainRule rule(path_index, 4000);
     AndreyRule rule(dbg_storage.getSuffixes(), unique_storage);
-    spg::Multiplexer multiplexer(spg, dbg_storage, rule, 200000);
-//    multiplexer.fullMultiplex(logger, threads);
+    spg::ParallelMultiplexer multiplexer(spg, dbg_storage, rule, 200000);
     printer.setEdgeInfo(ag::EdgePrintStyles::spgLabeler()
         + ag::EdgePrintStyles::simpleColorer("black")
         + ag::EdgeInfo::Tooltiper(dbg_storage.getSuffixes().labeler()));
@@ -130,16 +142,8 @@ spg::RunMultiplexing(logging::Logger &logger, size_t threads, const std::experim
         ag::VertexInfo::Colorer(unique_storage.getColorer("white", "green")));
     printer += dll_tracker.getPrinter();
     printer.printDot(dir/"initial.dot", spg);
-    size_t cnt = 1;
-    while (!multiplexer.finished()) {
-        auto res = multiplexer.process(logger, threads);
-        if(debug && !res.empty()) {
-            logger.trace() << "Operation " << cnt << ": " << res << std::endl;
-            printer.printDot(figs / ("supregraph_" + itos(cnt, 5) + ".dot"), ag::Component::neighbourhood(spg, res, 100000, 20));
-            cnt++;
-        }
-    }
-    spg.removeMarked();
+//    The DLL path tracker and the modification logger, attached in debug mode, are not thread-safe.
+    multiplexer.fullMultiplex(logger, debug ? 1 : threads);
     if(debug) PrintConnectedComponents(printer, dir/"final_graph_figs", spg);
     spg::MergeAllSPG(logger, debug ? 1 : threads, spg);
     spg::ResolveLoops(logger, spg, dbg_storage.getSuffixes(), 10);

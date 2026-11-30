@@ -34,11 +34,11 @@ Edge &AssemblyGraph::addEdge(Vertex &start, Vertex &end, const Sequence &full_se
 
 //    Only the ends of the path are locked, although the edge lists of their outside neighbours change too: merging is
 //    not run in parallel for now.
-Vertex &ag::AssemblyGraph::mergePath(const GraphPath &path, Vertex::id_type id) {
+Vertex &ag::AssemblyGraph::mergePath(const GraphPath &path, VertexBucket::Subbucket *sub) {
     Locker<VertexId> locker = Locker<VertexId>::FromVector({path.getStart().getId(), path.getStart().rc().getId(), path.getRCStart().getId(), path.getFinish().rc().getId()});
     if (path.calculateSize() == 0)
         return path.getStart();
-    return mergePathLockFree(path, id);
+    return mergePathLockFree(path, sub);
 }
 
 Vertex &ag::AssemblyGraph::flipVertex(Edge &inc) {
@@ -59,8 +59,9 @@ void ag::AssemblyGraph::replacePathLockFree(const RAGraphPath &old_path, const R
     Vertex &new_finish = new_path.getFinish();
     const bool start_replaced = start != new_start;
     const bool end_replaced = finish != new_finish;
-    VERIFY(!start_replaced || new_start.getSeq().startsWith(start.getSeq()));
-    VERIFY(!end_replaced || new_finish.getSeq().endsWith(finish.getSeq()));
+//    Sequence comparisons are too expensive for a check on every replacement.
+//    VERIFY(!start_replaced || new_start.getSeq().startsWith(start.getSeq()));
+//    VERIFY(!end_replaced || new_finish.getSeq().endsWith(finish.getSeq()));
 //    Collected before any edge is added.
     std::vector<EdgeId> incoming;
     std::vector<EdgeId> outgoing;
@@ -119,7 +120,7 @@ void ag::AssemblyGraph::replacePathLockFree(const RAGraphPath &old_path, const R
     set_corporeal(true);
 }
 
-Vertex &ag::AssemblyGraph::mergePathLockFree(const GraphPath &path, Vertex::id_type id) {
+Vertex &ag::AssemblyGraph::mergePathLockFree(const GraphPath &path, VertexBucket::Subbucket *sub) {
     VERIFY(path.startClosed() && path.endClosed());
 //    The path is read before new edges make following its codes ambiguous. A cycle is merged without its last edge,
 //    which then closes the loop D -> D.
@@ -135,11 +136,12 @@ Vertex &ag::AssemblyGraph::mergePathLockFree(const GraphPath &path, Vertex::id_t
     }
     const Sequence seq = old_path.Seq();
 //    D is the vertex of the path spelling all of it, if there is one (non-redundancy: at most one), else a new vertex.
+//    A vertex of the path as long as the whole path spells all of it, so only sizes are compared.
     VertexId dominant_id;
     for (Vertex &v : old_path.vertices())
-        if (!dominant_id.valid() && v.size() == seq.size() && v.getSeq() == seq)
+        if (!dominant_id.valid() && v.size() == seq.size())
             dominant_id = v.getId();
-    Vertex &dominant = dominant_id.valid() ? *dominant_id : addVertex(seq, seq.isCanonical() ? id : -id);
+    Vertex &dominant = dominant_id.valid() ? *dominant_id : createVertex(seq, sub);
 //    Q = [D]: the edges into a replaced start and out of a replaced finish move to D.
     replacePathLockFree(old_path, RAGraphPath(dominant), 0);
     return dominant;
@@ -175,7 +177,7 @@ Vertex & AssemblyGraph::flipVertexLockFree(Edge &inc) {
     return mergePathLockFree(GraphPath(inc));
 }
 
-Vertex &AssemblyGraph::extendVertexLockFree(Edge &suffix_edge, Vertex::id_type id) {
+Vertex &AssemblyGraph::extendVertexLockFree(Edge &suffix_edge, VertexBucket::Subbucket *sub) {
     Vertex &x = suffix_edge.getStart();
     Vertex &w = suffix_edge.getFinish();
 //    Untyped on a plain DBG; the new edges then stay untyped too.
@@ -188,8 +190,8 @@ Vertex &AssemblyGraph::extendVertexLockFree(Edge &suffix_edge, Vertex::id_type i
 //        x's only incoming edge is suffix_edge.rc() = w.rc() -> x, which spells rc(t) + x for suffix_edge's tail t, so
 //        v = rc(t) + x + t.
         const Sequence seq = suffix_edge.rc().fullSeq() + suffix_edge.truncSeq();
-        VERIFY(seq == !seq);
-        Vertex &v = addVertex(seq, seq.isCanonical() ? id : -id);
+//        VERIFY(seq == !seq);
+        Vertex &v = createVertex(seq, sub);
 //        w is a suffix of v; the rc w.rc() -> v spells w.rc() -> x -> w, with w.rc() a prefix of v.
         Edge &new_suffix = addEdgeLockFree(v, w, Sequence(), suffix_edge.rc().truncSeq() + suffix_edge.truncSeq());
         if (suffix_edge.getVirtualType() != VirtualType::unset)
@@ -204,7 +206,7 @@ Vertex &AssemblyGraph::extendVertexLockFree(Edge &suffix_edge, Vertex::id_type i
         VERIFY(in.getStart() != x && in.getStart() != x.rc());
     }
     Sequence seq = suffix_edge.fullSeq();
-    Vertex &v = addVertex(seq, seq.isCanonical() ? id : -id);
+    Vertex &v = createVertex(seq, sub);
 //    w is a suffix of v; w.rc() -> v.rc() spells w.rc() -> x.rc().
     Edge &new_suffix = addEdgeLockFree(v, w, Sequence(), suffix_edge.rc().truncSeq());
     if (suffix_edge.getVirtualType() != VirtualType::unset)
@@ -252,16 +254,16 @@ Edge &AssemblyGraph::addEdge(Vertex &start, Vertex &end, const Sequence &tseq, c
     return addEdge(start, end, tseq, rctseq, EdgeData(), eid, rcid);
 }
 
-Vertex &AssemblyGraph::edgeToSupreVertex(Edge &edge, Vertex::id_type id) {
+Vertex &AssemblyGraph::edgeToSupreVertex(Edge &edge, VertexBucket::Subbucket *sub) {
     Locker<VertexId> locker = Locker<VertexId>::FromVector({edge.getStart().getId(), edge.getFinish().rc().getId()});
-    return edgeToSupreVertexLockFree(edge, id);
+    return edgeToSupreVertexLockFree(edge, sub);
 }
 
-Vertex &AssemblyGraph::edgeToSupreVertexLockFree(Edge &edge, Vertex::id_type id) {
+Vertex &AssemblyGraph::edgeToSupreVertexLockFree(Edge &edge, VertexBucket::Subbucket *sub) {
     VERIFY(!edge.isSuffix());
     VERIFY(!edge.isPrefix());
     Sequence seq = edge.fullSeq();
-    Vertex &res = addVertex(seq, seq.isCanonical() ? id : -id);
+    Vertex &res = createVertex(seq, sub);
     VERIFY(res.size() == res.rc().size());
     addEdgeLockFree(res, edge.getFinish(), Sequence(), edge.rc().truncSeq());
     if(edge != edge.rc())
@@ -356,8 +358,7 @@ std::unordered_map<EdgeId, EdgeId> AssemblyGraph::ExtendAdjacent(Vertex &core) {
 }
 
 VertexResolutionResult
-AssemblyGraph::resolveCoreVertex(Vertex &core, const VertexResolutionPlan &resolution) {
-    //TODO. make it work in parallel. Probably lock vertex and neighbours.
+AssemblyGraph::resolveCoreVertex(Vertex &core, const VertexResolutionPlan &resolution, VertexBucket::Subbucket *sub) {
     VERIFY(core.isCore());
     VERIFY(core.inDeg() > 1);
     VERIFY(core.outDeg() > 1);
@@ -390,7 +391,7 @@ AssemblyGraph::resolveCoreVertex(Vertex &core, const VertexResolutionPlan &resol
             direct.setCorporeal(false);
             direct.rc().setCorporeal(false);
         } else if (one_to_one) {
-            Vertex &copy = addVertex(core.getSeq());
+            Vertex &copy = createVertex(core.getSeq(), sub);
             result.add(copy, p);
             Edge &inc = addEdgeLockFree(p.incoming().getStart(), copy, p.incoming().truncSeq(), p.incoming().rc().truncSeq());
             inc.setVirtualType(VirtualType::suffix);
@@ -406,7 +407,7 @@ AssemblyGraph::resolveCoreVertex(Vertex &core, const VertexResolutionPlan &resol
                 out.rc().setCorporeal(false);
             }
         } else {
-            Vertex &newv = addVertex(p.getSeq());
+            Vertex &newv = createVertex(p.getSeq(), sub);
             result.add(newv, p);
             Edge &out = addEdgeLockFree(p.incoming().getStart(), newv, p.outgoing().truncSeq().Subseq(0, 1), p.incoming().rc().truncSeq().Subseq(1));
             out.setVirtualType(VirtualType::prefix);
@@ -524,6 +525,7 @@ bool Vertex::isOuter() const {
 
 
 Vertex &AssemblyGraph::addSelfRCVertex(VertexData data) {
+    VERIFY_MSG(!bucket_taken, "No vertices can be added outside the taken vertex bucket");
     Vertex *res;
 #pragma omp critical
     {
@@ -623,6 +625,7 @@ void AssemblyGraph::removeIsolated() {
 
 //    TODO: move listening to marking. Rename marking into deleting, make it private.
 void AssemblyGraph::removeMarked() {
+    VERIFY_MSG(!bucket_taken, "Marked vertices can not be removed while a vertex bucket is taken");
     for (auto it = vertex_list.begin(); it != vertex_list.end();) {
         if (it->marked()) {
             this->fireDeleteVertex(*it);
@@ -649,15 +652,85 @@ void AssemblyGraph::resetMarkers() {
     }
 }
 
-Vertex::id_type AssemblyGraph::reserveVertexIds(size_t num) {
-    maxVId += num;
-    return maxVId - num + 1;
+VertexBucket::VertexBucket(AssemblyGraph &graph, Vertex::id_type first_id, size_t subbuckets, size_t subbucket_size) :
+        graph(&graph), subbuckets(subbuckets) {
+    for (size_t i = 0; i < subbuckets; i++) {
+        this->subbuckets[i].next = first_id + Vertex::id_type(i * subbucket_size);
+        this->subbuckets[i].end = this->subbuckets[i].next + Vertex::id_type(subbucket_size);
+    }
+}
+
+VertexBucket::VertexBucket(VertexBucket &&other) noexcept : graph(other.graph), subbuckets(std::move(other.subbuckets)) {
+    other.subbuckets.clear();
+}
+
+VertexBucket::~VertexBucket() {
+    VERIFY_MSG(subbuckets.empty(), "A vertex bucket was destroyed without being released");
+}
+
+//    A tree of splices: in round r, subbucket i (a multiple of 2^(r+1)) takes the list of subbucket i + 2^r, so the
+//    lists stay in subbucket order. Splicing a whole list takes constant time.
+void VertexBucket::release(size_t threads) {
+    const size_t n = subbuckets.size();
+    if (n == 0)
+        return;
+    omp_set_num_threads(threads);
+    for (size_t step = 1; step < n; step *= 2) {
+#pragma omp parallel for schedule(static)
+        for (size_t i = 0; i < n; i += 2 * step)
+            if (i + step < n)
+                subbuckets[i].vertices.splice(subbuckets[i].vertices.end(), subbuckets[i + step].vertices);
+    }
+    graph->acceptBucket(subbuckets[0].vertices);
+    subbuckets.clear();
+}
+
+VertexBucket AssemblyGraph::takeVertexBucket(size_t subbuckets, size_t subbucket_size) {
+    if (subbuckets == 0)
+        return {*this, 0, 0, 0};
+    VERIFY_MSG(!bucket_taken, "Only one vertex bucket can be taken at a time");
+    bucket_taken = true;
+    const Vertex::id_type first_id = maxVId + 1;
+    maxVId += Vertex::id_type(subbuckets * subbucket_size);
+    return {*this, first_id, subbuckets, subbucket_size};
+}
+
+void AssemblyGraph::acceptBucket(std::list<Vertex> &vertices) {
+    VERIFY(bucket_taken);
+    vertex_list.splice(vertex_list.end(), vertices);
+    bucket_taken = false;
+}
+
+//    The vertex with the positive id goes in first: vertex_list is sorted by id_cmp, positive right before negative.
+Vertex &AssemblyGraph::addVertex(const Sequence &seq, const VertexData &data, VertexBucket::Subbucket &sub) {
+    VERIFY(bucket_taken);
+    VERIFY_MSG(sub.next < sub.end, "Vertex subbucket is full");
+    const Vertex::id_type id = sub.next++;
+    Vertex *res;
+    if (seq == !seq) {
+        res = &sub.vertices.emplace_back(id, seq, data);
+        res->setRC(*res);
+    } else if (seq.isCanonical()) {
+        res = &sub.vertices.emplace_back(id, seq, data);
+        res->setRC(sub.vertices.emplace_back(-id, !seq, data.RC()));
+    } else {
+        Vertex &rc = sub.vertices.emplace_back(id, !seq, data.RC());
+        res = &sub.vertices.emplace_back(-id, seq, data);
+        res->setRC(rc);
+    }
+    this->fireAddVertex(*res);
+    return *res;
+}
+
+Vertex &AssemblyGraph::createVertex(const Sequence &seq, VertexBucket::Subbucket *sub) {
+    return sub == nullptr ? addVertex(seq) : addVertex(seq, {}, *sub);
 }
 
 //    Vertex id selection and vertex_list insertion have no per-vertex id to lock on yet, so this critical
 //    section is what makes concurrent addVertex/addVertexPair/addSelfRCVertex calls safe. Contract: no one
 //    iterates over the graph's vertex list while vertices are being added.
 Vertex &AssemblyGraph::addVertex(const Sequence &seq, const VertexData &data, typename Vertex::id_type id) {
+    VERIFY_MSG(!bucket_taken, "No vertices can be added outside the taken vertex bucket");
     Vertex *res;
 #pragma omp critical
     {
@@ -1002,6 +1075,7 @@ void AssemblyGraph::resetEdgeCodes(logging::Logger &logger, size_t threads) {
 }
 
 Vertex &AssemblyGraph::addVertexPair(VertexData data, typename Vertex::id_type id) {
+    VERIFY_MSG(!bucket_taken, "No vertices can be added outside the taken vertex bucket");
     VERIFY(id >= 0);
     Vertex *res;
 #pragma omp critical

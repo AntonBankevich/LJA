@@ -38,6 +38,16 @@ namespace dot_viewer {
         bool operator==(const DotElement &other) const { return is_edge == other.is_edge && idx == other.idx; }
     };
 
+    /// A place of interest marked in the dot file: the vertices whose "places" attribute (a comma-separated list of
+    /// place ids) contains its id. Its title is the value of the top-level graph attribute "place_<id>" if there is
+    /// one, else the id. Places with a title come first, in the order of their attributes; the rest follow in order
+    /// of first appearance.
+    struct Place {
+        std::string id;
+        std::string title;
+        std::vector<size_t> nodes;
+    };
+
     /// Result of a query: a set of vertices to draw plus edges to emphasize.
     struct Selection {
         std::vector<size_t> nodes;
@@ -88,6 +98,9 @@ namespace dot_viewer {
 
         bool isDirected() const { return directed; }
 
+        /// Places of interest marked in the file (see Place); empty if none.
+        const std::vector<Place> &places() const { return places_; }
+
         /// "digraph name {" followed by the original top-level graph/node/edge attribute statements.
         std::string dotHeader() const;
 
@@ -102,6 +115,8 @@ namespace dot_viewer {
         bool directed = true;
         std::string graph_name;
         std::vector<std::string> graph_statements; // top-level "k = v", "graph [...]", "node [...]", "edge [...]"
+        std::vector<std::pair<std::string, std::string>> graph_attrs; // top-level graph attributes, unquoted values
+        std::vector<Place> places_;
         std::vector<DotNode> nodes;
         std::vector<DotEdge> edges;
         std::unordered_map<std::string, size_t> name_to_node;
@@ -111,6 +126,7 @@ namespace dot_viewer {
 
         size_t getOrCreateNode(const std::string &name);
         void buildIndex();
+        void buildPlaces();
         void addIndexKey(const std::string &key, DotElement element);
         std::vector<std::vector<DotElement>> resolveTokens(const std::string &query, std::string &error) const;
         void growBall(std::vector<size_t> &result, std::unordered_set<size_t> &taken, size_t radius, size_t limit,

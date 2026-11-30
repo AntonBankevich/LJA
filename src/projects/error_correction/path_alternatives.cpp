@@ -505,10 +505,13 @@ namespace ag {
 
     std::vector<AlignedAlternative> FindAlignedTipAlternatives(const GraphPath &tip, size_t max_cost,
                                                                const EdgePredicate &isTraversable,
-                                                               const AlignedSearchParams &params) {
+                                                               const AlignedSearchParams &params, bool *gave_up) {
         VERIFY(tip.leftCut() == 0);
         PathAligner aligner(tip.getStart(), tip.truncSeq(), 0, max_cost, params, isTraversable, nullptr);
-        if (!aligner.run(NO_COST))
+        const bool completed = aligner.run(NO_COST);
+        if (gave_up != nullptr)
+            *gave_up = !completed;
+        if (!completed)
             return {};
         std::vector<AlignedAlternative> res;
         for (const PathAligner::End &e: aligner.cheapestPerRoute()) {
@@ -524,8 +527,10 @@ namespace ag {
 //    inner part I that is |I| + base_cost, the cost of aligning I to an empty query.
     std::vector<AlignedAlternative> FindAlignedBulgeAlternatives(const GraphPath &bulge, size_t max_cost,
                                                                  const EdgePredicate &isTraversable,
-                                                                 const AlignedSearchParams &params) {
+                                                                 const AlignedSearchParams &params, bool *gave_up) {
         VERIFY(bulge.leftCut() == 0 && bulge.rightCut() == 0);
+        if (gave_up != nullptr)
+            *gave_up = false;
         Vertex &start = bulge.getStart();
         Vertex &finish = bulge.getFinish();
         const Sequence seq = bulge.truncSeq();
@@ -547,8 +552,11 @@ namespace ag {
                 best = std::min(best, cost);
         }
         PathAligner aligner(start, inner, base_cost, max_cost, params, isTraversable, &ends);
-        if (!aligner.run(best))
+        if (!aligner.run(best)) {
+            if (gave_up != nullptr)
+                *gave_up = true;
             return {};
+        }
         for (const PathAligner::End &e: aligner.ends()) {
             std::vector<Edge *> route = aligner.route(e.node);
             route.insert(route.end(), e.tail->begin(), e.tail->end());

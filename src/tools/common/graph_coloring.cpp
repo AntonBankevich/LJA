@@ -1,5 +1,7 @@
 #include "graph_coloring.hpp"
+#include "omp_utils.hpp"
 #include "verify.hpp"
+#include <parallel/algorithm>
 #include <atomic>
 #include <cstdint>
 #include <numeric>
@@ -54,18 +56,27 @@ std::vector<std::vector<size_t>> ParallelColorClasses(size_t threads, const std:
             colors[i].store(__builtin_ctzll(~used), std::memory_order_release);
             colored[r] = 1;
         }
-        std::vector<size_t> next;
+        ParallelRecordCollector<size_t> next(threads);
+#pragma omp parallel for schedule(static)
         for (size_t r = 0; r < remaining.size(); r++)
             if (!colored[r])
-                next.push_back(remaining[r]);
-        remaining = std::move(next);
+                next.add(remaining[r]);
+        remaining = next.collectUnique();
     }
-    std::vector<std::vector<size_t>> classes;
-    for (size_t i = 0; i < n; i++) {
-        const size_t color = colors[i].load(std::memory_order_relaxed);
-        if (classes.size() <= color)
-            classes.resize(color + 1);
-        classes[color].push_back(i);
+//    Sorted (color, vertex) pairs: each class is a run of pairs with the same color, its vertices in increasing order.
+    std::vector<std::pair<size_t, size_t>> by_color(n);
+#pragma omp parallel for schedule(static)
+    for (size_t i = 0; i < n; i++)
+        by_color[i] = {size_t(colors[i].load(std::memory_order_relaxed)), i};
+    __gnu_parallel::sort(by_color.begin(), by_color.end());
+    std::vector<std::vector<size_t>> classes(n == 0 ? 0 : by_color.back().first + 1);
+#pragma omp parallel for schedule(static)
+    for (size_t from = 0; from < n; from++) {
+        if (from > 0 && by_color[from - 1].first == by_color[from].first)
+            continue;
+        std::vector<size_t> &cls = classes[by_color[from].first];
+        for (size_t to = from; to < n && by_color[to].first == by_color[from].first; to++)
+            cls.push_back(by_color[to].second);
     }
     return classes;
 }
