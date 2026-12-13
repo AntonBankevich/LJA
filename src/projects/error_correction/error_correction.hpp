@@ -13,6 +13,8 @@ namespace ag {
         explicit AbstractCorrectionAlgorithm(const std::string &name) : name(name) {};
         std::string getName() const {return name;}
         virtual void initialize(logging::Logger &logger, size_t threads, ag::AssemblyGraph &graph, ag::AlignedReadStorage &reads) {};
+//        Returns a non-empty message if it changed the path; an invalid path (GraphPath()) asks for the read to be
+//        invalidated.
         virtual std::string correctRead(const std::string &name, ag::GraphPath &) = 0;
 //        Called once after all reads were corrected, e.g. to log statistics.
         virtual void finish(logging::Logger &logger) {};
@@ -42,8 +44,13 @@ namespace ag {
                 ag::GraphPath corrected = alignedRead.getPath();
                 std::string message = algorithm.correctRead(alignedRead.getId(), corrected);
                 if(!message.empty()) {
-                    VERIFY_MSG(alignedRead.getPath() != corrected, message);
-                    reads_storage.rerouteRead(alignedRead, corrected, itos(omp_get_thread_num()) + "_" + algorithm.getName() + "_" + message);
+                    const std::string log_message = itos(omp_get_thread_num()) + "_" + algorithm.getName() + "_" + message;
+                    if (!corrected.valid()) {
+                        reads_storage.delayedInvalidateRead(alignedRead, log_message);
+                    } else {
+                        VERIFY_MSG(alignedRead.getPath() != corrected, message);
+                        reads_storage.rerouteRead(alignedRead, corrected, log_message);
+                    }
                     cnt += 1;
 // #pragma omp critical
 //                         logger.trace() << "Removed read " << alignedRead.getId() << " due to its size: " << alignedRead.getPath().truncLen() <<"->" << corrected.truncLen() << std::endl;

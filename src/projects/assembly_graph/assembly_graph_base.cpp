@@ -87,6 +87,26 @@ size_t Edge::overlapSize() const {
 
 bool Edge::isOuter() const { return getStart().outDeg() > 1 && getFinish().inDeg() > 1; }
 
+char ag::VirtualTypeTag(VirtualType type) {
+    switch (type) {
+        case VirtualType::suffix: return 's';
+        case VirtualType::prefix: return 'p';
+        case VirtualType::merge: return 'm';
+        default: return 'u';
+    }
+}
+
+VirtualType ag::ParseVirtualTypeTag(char tag) {
+    switch (tag) {
+        case 's': return VirtualType::suffix;
+        case 'p': return VirtualType::prefix;
+        case 'm': return VirtualType::merge;
+        case 'u': return VirtualType::unset;
+        default: VERIFY_MSG(false, std::string("Unknown virtual type tag ") + tag);
+    }
+    return VirtualType::unset;
+}
+
 void Edge::setVirtualType(VirtualType type) {
     VERIFY(type != VirtualType::unset);
     VERIFY(virtual_type == VirtualType::unset);

@@ -33,6 +33,9 @@ VertexResolutionResult VertexResolutionResult::RC() const {
     for(const auto &it : new_edges) {
         res.innerAdd(it.first->rc(), it.second.RC());
     }
+//    A vertex whose end hangs is the rc of one whose start hangs.
+    for (const auto &it : hanging)
+        res.hanging.emplace_back(it.first->rc().getId(), !it.second);
     return std::move(res);
 }
 

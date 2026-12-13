@@ -77,7 +77,7 @@ namespace ag {
 
         void correct(GraphPath  cpath);
 
-        void resetEdgeCodes();
+        void resetEdgeCodes(const EdgeCodeFunction &new_code);
 
 //        Also resets the suffix ends to the new path's.
         void setPath(GraphPath  new_path);

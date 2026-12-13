@@ -88,6 +88,45 @@ namespace ag {
         return oneline::removeValue(res.begin(), res.end(), path);
     }
 
+//    Depth-first over edges leaving tip. A route reaching a vertex with no more letters than an earlier one there can
+//    not get longer than it from that vertex on, so it is dropped.
+    bool HasLongAlternativeTip(const GraphPath &tip, size_t min_length,
+                               const std::function<bool(const Edge &)> &isTraversable, size_t max_steps) {
+        std::vector<Edge *> tip_edges;
+        for (Edge &edge : tip.edges())
+            tip_edges.push_back(&edge);
+        std::unordered_map<const Vertex *, size_t> best;
+        std::vector<std::pair<Edge *, size_t>> stack;
+        size_t steps = 0;
+        size_t prefix = 0;
+        Vertex *vertex = &tip.getStart();
+        for (Edge *tip_edge : tip_edges) {
+            for (Edge &edge : *vertex)
+                if (&edge != tip_edge && isTraversable(edge))
+                    stack.emplace_back(&edge, prefix);
+            while (!stack.empty()) {
+                if (++steps > max_steps)
+                    return false;
+                const auto [edge, before] = stack.back();
+                stack.pop_back();
+                const size_t letters = before + edge->truncSize();
+                if (letters >= min_length)
+                    return true;
+                Vertex &finish = edge->getFinish();
+                auto it = best.find(&finish);
+                if (it != best.end() && it->second >= letters)
+                    continue;
+                best[&finish] = letters;
+                for (Edge &next : finish)
+                    if (isTraversable(next))
+                        stack.emplace_back(&next, letters);
+            }
+            prefix += tip_edge->truncSize();
+            vertex = &tip_edge->getFinish();
+        }
+        return false;
+    }
+
     std::vector<GraphPath> FindAlternativeTips(const GraphPath &path, size_t max_diff,
                                                 const std::function<bool(const Edge &)> &isTraversable) {
         size_t max_len = path.truncLen() + max_diff;
@@ -524,7 +563,8 @@ namespace ag {
 //    A route from the bulge's start to its finish F spells inner part + F, or, if the start overlaps F along it, a
 //    suffix of F. Only inner parts are aligned. If one of two such sequences is a suffix of F, it is a suffix of the
 //    other one too, so their edit distance is the length difference; for an overlapping bulge vs an alternative with
-//    inner part I that is |I| + base_cost, the cost of aligning I to an empty query.
+//    inner part I that is |I| + base_cost, the cost of aligning I to an empty query. So when base_cost exceeds max_cost
+//    only overlapping alternatives can qualify, and the aligned search is skipped.
     std::vector<AlignedAlternative> FindAlignedBulgeAlternatives(const GraphPath &bulge, size_t max_cost,
                                                                  const EdgePredicate &isTraversable,
                                                                  const AlignedSearchParams &params, bool *gave_up) {
@@ -537,10 +577,10 @@ namespace ag {
         const size_t f = finish.size();
         const bool overlap = seq.size() < f;
         const size_t base_cost = overlap ? f - seq.size() : 0;
-        if (base_cost > max_cost)
-            return {};
+        const bool aligned_search = base_cost <= max_cost;
         const Sequence inner = overlap ? Sequence() : seq.Subseq(0, seq.size() - f);
-        const BulgeEnds ends = findBulgeEnds(finish, start, isTraversable, inner.size() + max_cost - base_cost);
+        const BulgeEnds ends = findBulgeEnds(finish, start, isTraversable,
+                                             aligned_search ? inner.size() + max_cost - base_cost : 0);
         std::vector<AlignedAlternative> res;
         size_t best = NO_COST;
         for (const auto &[len, route]: ends.overlapping_routes) {
@@ -551,6 +591,8 @@ namespace ag {
             if (cost > 0)
                 best = std::min(best, cost);
         }
+        if (!aligned_search)
+            return finalCandidates(std::move(res), best, params.band_slack);
         PathAligner aligner(start, inner, base_cost, max_cost, params, isTraversable, &ends);
         if (!aligner.run(best)) {
             if (gave_up != nullptr)
@@ -600,13 +642,16 @@ namespace ag {
         return tournamentOnDistances(original.size(), dists, candidates);
     }
 
-    size_t Tournament::tournament(size_t original_size, const std::vector<AlignedAlternative> &alternatives) const {
+    size_t Tournament::tournament(size_t original_size, const Sequence &original,
+                                  const std::vector<AlignedAlternative> &alternatives, size_t common_suffix) const {
         const size_t max_dist = maxDist(original_size);
         std::vector<size_t> dists;
         std::vector<Sequence> candidates;
         for (const AlignedAlternative &a: alternatives) {
-            dists.push_back(std::min(a.cost, max_dist));
-            candidates.push_back(a.path.truncSeq());
+            const Sequence seq = a.path.truncSeq();
+            VERIFY(seq.size() >= common_suffix);
+            candidates.push_back(seq.Subseq(0, seq.size() - common_suffix));
+            dists.push_back(std::min(edit_distance(original, candidates.back(), max_dist), max_dist));
         }
         return tournamentOnDistances(original_size, dists, candidates);
     }

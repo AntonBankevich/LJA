@@ -22,11 +22,17 @@ namespace spg {
     protected:
         ag::SuffixTracker * suffixes;
         UniqueVertexStorage const * unique_storage;
+//        An edge of the core no read pairs may stay unpaired (detached: its far vertex is left hanging, see
+//        VertexResolutionResult::hangingVertices) if that vertex is bad, i.e. has coverage below detach_coverage. 0: no
+//        edge is ever detached.
+        double detach_coverage;
         ag::EdgeId getUniqueDisconnectedInc(const VertexResolutionPlan &plan);
+        bool detachable(const ag::Vertex &far) const;
     public:
         AndreyRule(const AndreyRule &other) = delete;
-        explicit AndreyRule(ag::SuffixTracker &suffixes, const spg::UniqueVertexStorage &unique_storage) :
-                suffixes(&suffixes), unique_storage(&unique_storage) {}
+        explicit AndreyRule(ag::SuffixTracker &suffixes, const spg::UniqueVertexStorage &unique_storage,
+                            double detach_coverage = 0) :
+                suffixes(&suffixes), unique_storage(&unique_storage), detach_coverage(detach_coverage) {}
 
         void loopHeuristic(VertexResolutionPlan &res) const;
         void uniqueHeuristic(VertexResolutionPlan &res);

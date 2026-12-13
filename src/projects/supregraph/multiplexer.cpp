@@ -65,6 +65,15 @@ std::vector<VertexId> Multiplexer::multiplex(logging::Logger &logger, size_t thr
         ag::VertexResolutionResult vrres = graph.resolveVertex(vertex, rr);
         std::vector<VertexId> candidates;
         std::vector<VertexId> res;
+//        Vertices whose edge into (out of) the core was in no pair hang there now: they are cut as the rule judges.
+        for (const HangingCutTask &task : CollectHangingCuts(vrres.hangingVertices())) {
+            Vertex &v = *task.vertex;
+            const std::pair<size_t, size_t> cuts = rule.judgeCuts(reads, v, task.start, task.end);
+            Vertex &cut = graph.cutHangingVertex(v, cuts.first, cuts.second);
+            logger.trace() << "Cut hanging vertex " << v.getId() << " by " << cuts.first << " and " << cuts.second
+                           << " into " << cut.getId() << std::endl;
+            pushToMerge(cut);
+        }
         for (Vertex &new_vertex: vrres.newVertices()) {
             res.emplace_back(new_vertex.getId());
             logger.trace() << "Push merge " << new_vertex.getId() << std::endl;

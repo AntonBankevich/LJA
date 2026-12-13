@@ -96,6 +96,10 @@ namespace spg {
         void extendNeighbours(logging::Logger &logger, size_t threads, const std::vector<CoreTask> &tasks);
 //        Returns the vertices to merge, canonical, in increasing id order.
         std::vector<ag::VertexId> resolveCores(logging::Logger &logger, size_t threads, const std::vector<CoreTask> &tasks);
+//        Cuts the vertices the resolutions of a round left hanging (both sides of a vertex at once, see
+//        CollectHangingCuts) as the rule judges, in parallel over independent buckets. Returns the cut vertices.
+        std::vector<ag::VertexId> cutHanging(logging::Logger &logger, size_t threads,
+                                             const std::vector<std::pair<ag::VertexId, bool>> &hanging);
 //        Returns the number of resolved cores.
         size_t multiplexRound(logging::Logger &logger, size_t threads, const std::vector<ag::VertexId> &cores);
         void mergeRound(logging::Logger &logger, size_t threads);

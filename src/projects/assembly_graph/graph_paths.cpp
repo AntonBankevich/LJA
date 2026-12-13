@@ -567,6 +567,18 @@ void GraphPath::setCutRight(size_t value) {
     cut_right = value;
 }
 
+void GraphPath::replaceStartVertex(Vertex &new_start, size_t d) {
+    VERIFY(cut_left >= d);
+    start = new_start.getId();
+    cut_left -= d;
+}
+
+void GraphPath::replaceFinishVertex(Vertex &new_finish, size_t d) {
+    VERIFY(cut_right >= d);
+    rc_start = new_finish.rc().getId();
+    cut_right -= d;
+}
+
 GraphPath &GraphPath::extend(const Sequence &seq) {
     VERIFY(valid());
     for (size_t cpos = 0; cpos < seq.size(); cpos++) {
@@ -654,9 +666,16 @@ GraphPath GraphPath::Load(std::istream &os, const IdIndex<Vertex> &index) {
     typename Vertex::id_type rcStartId;
     size_t left = 0;
     size_t right = 0;
+    std::string first;
+    os >> first;
+    if (first == "L") {
+        os >> startId >> rcStartId >> left >> right;
+        return LegacyPath(VertexId(startId, nullptr), VertexId(rcStartId, nullptr), left, right);
+    }
+    startId = std::stoi(first);
     std::string fpath;
     std::string rpath;
-    os >> startId >> rcStartId >> fpath >> rpath >> left >> right;
+    os >> rcStartId >> fpath >> rpath >> left >> right;
     fpath = fpath.substr(2);
     rpath = rpath.substr(2);
     if (startId == 0 && fpath.empty()) {
@@ -719,19 +738,18 @@ size_t GraphPath::calculateSize() const {
     return res;
 }
 
-void GraphPath::resetEdgeCodes() {
+void GraphPath::resetEdgeCodes(const EdgeCodeFunction &new_code) {
     if(!valid())
         return;
+    std::vector<Edge *> path_edges;
+    for(Edge &edge : edges())
+        path_edges.push_back(&edge);
     NuclDeck newf;
     NuclDeck newr;
-//    Codes as AssemblyGraph::resetEdgeCodes gives them: the first nucleotide, empty for suffix, virtually suffix and
-//    merge edges.
-    for(Edge &edge : edges()) {
-        if(!edge.isSuffix() && !edge.isVirtualSuffix() && !edge.isMerge())
-            newf.push_back(edge.firstNucl());
-        if(!edge.rc().isSuffix() && !edge.rc().isVirtualSuffix() && !edge.rc().isMerge())
-            newr.push_front(edge.rc().firstNucl());
-    }
+    for(Edge *edge : path_edges)
+        newf.push_back(new_code(*edge));
+    for(auto it = path_edges.rbegin(); it != path_edges.rend(); ++it)
+        newr.push_back(new_code((*it)->rc()));
     fsplits = newf;
     rsplits = newr;
 }

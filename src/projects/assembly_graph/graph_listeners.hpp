@@ -8,6 +8,7 @@
 #include "common/logging.hpp"
 #include "alignment/alignment_form.hpp"
 #include "path_replacement.hpp"
+#include "vertex_cut.hpp"
 #include <memory>
 #include <unordered_map>
 
@@ -36,6 +37,10 @@ namespace ag {
 //        (ends) elsewhere, to their replacements. Codes concatenate, so paths through P keep their codes. Fired forward
 //        and with both paths reverse-complemented (once if P is its own rc or contains a self-rc vertex that is removed).
         virtual void fireReplacePath(const PathReplacement &replacement) {}
+//        A vertex is trimmed at its hanging ends (see VertexCut). Everything kept on the old vertex and its edges moves to
+//        the new vertex and its edges, positions shifted by startCut(); nothing kept may lie in the cut letters (the
+//        caller's contract). Called once for each strand: handle the old vertex and its outgoing edges (and their rc).
+        virtual void fireCutVertex(const VertexCut &cut) {}
         virtual void fireMergeLoop(const ag::GraphPath &path, Vertex &new_vertex) {}
 //        DBG only.
         virtual void fireMergePathToEdge(const RAGraphPath &path, Edge &new_edge) {}
@@ -43,7 +48,10 @@ namespace ag {
                                          const AlignmentForm &left_al, const AlignmentForm &right_al) {}
         virtual void fireSplitEdge(Edge &edge, const RAGraphPath &split) {}
 
-        virtual void fireResetEdgeCodes(logging::Logger &logger, size_t threads, AssemblyGraph &graph) {}
+//        Fired before the graph changes its codes: edges still have their old codes, new_code gives each edge's code
+//        after the reset.
+        virtual void fireResetEdgeCodes(logging::Logger &logger, size_t threads, AssemblyGraph &graph,
+                                        const EdgeCodeFunction &new_code) {}
 //        Checks the invariants of whatever this listener maintains, reporting every violation to os.
 //        Run by AssemblyGraph::checkConsistency, so it may assume the graph structure itself is consistent.
         virtual bool checkConsistency(std::ostream &os) {return true;}
@@ -75,6 +83,15 @@ namespace ag {
 
         void fireReplacePath(const RAGraphPath &old_path, const RAGraphPath &new_path, size_t dominant_index,
                              const std::unordered_map<EdgeId, EdgeId> &outer);
+
+//        A cut vertex is never its own rc (see AssemblyGraph::cutHangingVertexLockFree).
+        void fireCutVertex(const VertexCut &cut) {
+            const VertexCut rc = cut.RC();
+            for (ResolutionListener *listener: getListeners<ResolutionListener>()) {
+                listener->fireCutVertex(cut);
+                listener->fireCutVertex(rc);
+            }
+        }
 
         void fireMergeLoop(const GraphPath &path, Vertex &new_vertex) {
             std::unique_ptr<GraphPath> rc;
@@ -162,9 +179,10 @@ namespace ag {
             }
         }
 
-        void fireResetEdgeCodes(logging::Logger &logger, size_t threads, AssemblyGraph &graph) {
+        void fireResetEdgeCodes(logging::Logger &logger, size_t threads, AssemblyGraph &graph,
+                                const EdgeCodeFunction &new_code) {
             for (ResolutionListener *listener: getListeners<ResolutionListener>()) {
-                listener->fireResetEdgeCodes(logger, threads, graph);
+                listener->fireResetEdgeCodes(logger, threads, graph, new_code);
             }
         }
 

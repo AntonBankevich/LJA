@@ -51,7 +51,8 @@ namespace multigraph {
         void fireMergeTipsToEdge(Edge &new_edge, Edge &left, Edge &right,
                              const AlignmentForm &left_al, const AlignmentForm &right_al) override {VERIFY(false);}
         void fireSplitEdge(Edge &edge, const ag::RAGraphPath &split) override {VERIFY(false);}
-        void fireResetEdgeCodes(logging::Logger &logger, size_t threads, ag::AssemblyGraph &graph) override {VERIFY(false);}
+        void fireResetEdgeCodes(logging::Logger &logger, size_t threads, ag::AssemblyGraph &graph,
+                                const ag::EdgeCodeFunction &new_code) override {VERIFY(false);}
 //        Every live edge, and only a live edge, has a non-empty label, as long as its rc's label.
         bool checkConsistency(std::ostream &os) override;
         const std::vector<EdgeId> &getLabel(const Edge &edge) const {return labels.at(edge.getId());}

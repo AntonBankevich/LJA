@@ -3,6 +3,7 @@
 #include "long_vertex_multiplicity.hpp"
 #include <experimental/filesystem>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace ag {
 
@@ -15,6 +16,10 @@ namespace ag {
         bool has_coverage = false;
 //        Short vertices in its component.
         size_t component_size = 0;
+//        Coverage evidence as the flow saw it: the vertex's influence area (bp, InfluenceArea) and the coverage cost of
+//        multiplicities 0, 1, ... (nats).
+        double area = 0;
+        std::vector<double> coverage_costs;
     };
 
     enum class ShortVertexMark { correct, incorrect, unknown };
@@ -43,6 +48,14 @@ namespace ag {
 //        correct: multiplicity >= 3, or 1-2 and removing all copies costs more than tau; incorrect: multiplicity 0 and
 //        adding a copy costs more than tau; unknown otherwise.
         static ShortVertexMark Mark(const ShortVertexEstimate &estimate, double tau);
+//        Short vertices (both strands) with multiplicity 1 that can be trusted to be unique. A vertex is unique if both
+//        adding a copy and removing it (multiplicity 0) cost at least delta, or if it lies on no cycle of the graph of short vertices not yet unique (split at
+//        long vertices and at unique ones). New unique vertices break further cycles, so this repeats until nothing
+//        changes.
+        std::vector<const Vertex *> uniqueVertices(double delta) const;
+//        Short vertices (both strands) whose multiplicity, whatever it is, can be trusted: by the same rule as
+//        uniqueVertices (both change costs at least delta, or on no cycle once split at long and unique vertices).
+        std::unordered_set<const Vertex *> trustedVertices(double delta) const;
 
 //        One tab-separated line per short vertex (both strands); with reference columns if one is given.
         void printReport(const std::experimental::filesystem::path &path,
@@ -53,7 +66,22 @@ namespace ag {
         void compareWithReference(logging::Logger &logger,
                                   const LongVertexMultiplicities::ReferenceCounter &reference) const;
 
+//        For Printer: short vertices are filled by their mark at tau (green correct, pink incorrect, grey unknown) and
+//        labelled "m=<multiplicity> (+<add cost>/-<remove cost>)", with "ref <traversals>" (with those touching a
+//        reference end) if a reference is given.
+        VertexInfo vertexInfo(double tau, const LongVertexMultiplicities::ReferenceCounter &reference = {}) const;
+//        Places of interest for dot_viewer (see DotPlaces), largest first, each of at most max_place_size vertices:
+//        - C<i>: the unresolved regions, i.e. the weakly connected components of at least two short vertices (through
+//          edges between short vertices; one of each rc pair) with their long neighbours; a larger one is cut into
+//          connected pieces C<i>.<j> covering it;
+//        - P<i>, only with a reference: clusters of short vertices whose mark at tau disagrees with it (correct but not
+//          traversed, incorrect but traversed), within 3 steps of each other, with up to 2 steps of context.
+        DotPlaces places(const AssemblyGraph &graph, double tau,
+                         const LongVertexMultiplicities::ReferenceCounter &reference = {},
+                         size_t max_place_size = 50) const;
+
     private:
         std::unordered_map<const Vertex *, ShortVertexEstimate> estimates;
+        size_t min_long = 0;
     };
 }

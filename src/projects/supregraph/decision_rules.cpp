@@ -148,7 +148,21 @@ spg::VertexResolutionPlan spg::AndreyRule::judgeNontrivial(spg::Vertex &v) {
     // if (!res.allConnected()) noChoiceHeuristic(res);
     if(res.allConnected())
         return std::move(res);
-    return {v};
+//    Edges still unpaired are detached if their far vertices are bad. No read pairs them, so no read leaves the core by
+//    another edge after entering by one of them: cutting their hanging vertices breaks no read.
+    if (res.empty())
+        return {v};
+    for (Edge &edge : v.incoming())
+        if (!res.incConnected(edge) && !detachable(edge.getStart()))
+            return {v};
+    for (Edge &edge : v)
+        if (!res.outConnected(edge) && !detachable(edge.getFinish()))
+            return {v};
+    return std::move(res);
+}
+
+bool spg::AndreyRule::detachable(const ag::Vertex &far) const {
+    return far.hasCoverageInfo() && far.getSPGCoverage() < detach_coverage;
 }
 
 bool spg::AndreyRule::judgeFlip(ag::GraphPath path) {

@@ -89,6 +89,10 @@ namespace ag {
         std::vector<std::pair<EdgeId, InOutEdgePair>> new_edges;
 //        Number of resolved pairs (vertex or edge outcome) each incoming/outgoing edge of core takes part in.
         std::unordered_map<EdgeId, size_t> connection_counts;
+//        Vertices left hanging because their edge into (out of) core is in no pair: with true, the start of an unpaired
+//        incoming edge, whose end hangs once core is removed; with false, the finish of an unpaired outgoing edge, whose
+//        start hangs. Each once, on the strand of core's edges.
+        std::vector<std::pair<VertexId, bool>> hanging;
         void innerAdd(Vertex &new_vertex, const InOutEdgePair &edgePair);
         void innerAdd(Edge &new_edge, const InOutEdgePair &edgePair);
     public:
@@ -107,6 +111,8 @@ namespace ag {
         void add(Vertex &new_vertex, const InOutEdgePair &edgePair);
         void add(Edge &new_edge, const InOutEdgePair &edgePair);
         const std::vector<std::pair<EdgeId, InOutEdgePair>> &newEdges() const {return new_edges;}
+        void addHanging(Vertex &vertex, bool end) {hanging.emplace_back(vertex.getId(), end);}
+        const std::vector<std::pair<VertexId, bool>> &hangingVertices() const {return hanging;}
         size_t connections(Edge &edge) const;
         // void add(Vertex &new_vertex, Edge &edge1, Edge &edge2);
         IterableStorage<TransformingIterator<typename std::unordered_map<VertexId, InOutEdgePair>::const_iterator, Vertex>> newVertices() const;

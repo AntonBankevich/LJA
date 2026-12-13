@@ -1,9 +1,39 @@
 #pragma once
 #include "common/double_linked_list.hpp"
 #include "common/iterator_utils.hpp"
+#include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <istream>
+#include <ostream>
 
 namespace ag {
+
+//    A sum of real numbers that does not depend on the order of the additions: every added value is rounded once to a
+//    multiple of 2^-UNIT_BITS and the multiples are summed as integers (exact up to about 8.8e12). Concurrent and
+//    reordered additions, as in reads replayed by several threads, give the same bits. The value converts to double
+//    exactly while below 2^33, and a double written with max_digits10 reads back to the same sum.
+    class ExactSum {
+    public:
+        static constexpr int UNIT_BITS = 20;
+        ExactSum() = default;
+        ExactSum(double value) : units(ToUnits(value)) {} // NOLINT(google-explicit-constructor)
+        operator double() const {return double(units) / double(int64_t(1) << UNIT_BITS);} // NOLINT(google-explicit-constructor)
+        ExactSum &operator+=(double value) {units += ToUnits(value); return *this;}
+        ExactSum &operator+=(const ExactSum &other) {units += other.units; return *this;}
+//        For concurrent additions to the same sum.
+        void atomicAdd(double value) {__atomic_fetch_add(&units, ToUnits(value), __ATOMIC_RELAXED);}
+    private:
+        static int64_t ToUnits(double value) {return std::llround(std::ldexp(value, UNIT_BITS));}
+        int64_t units = 0;
+    };
+
+    inline std::istream &operator>>(std::istream &is, ExactSum &sum) {
+        double value;
+        if (is >> value)
+            sum = ExactSum(value);
+        return is;
+    }
 
 //    Doubly linked list of records that represent coverage reports for substrings of a vertex.
 //    Also stores accumulated weight and average of measurements,
@@ -34,8 +64,9 @@ namespace ag {
         };
         ds::DoublyLinkedList<Sample> samples = {};
         double weight = 0;
-//      This integral support value takes into account the bias introduced by difference in segment lengths.
-        double support = 0;
+//      This integral support value takes into account the bias introduced by difference in segment lengths. An exact
+//      sum, so that reads replayed concurrently give the same value whatever their order.
+        ExactSum support;
 //      This integral support value is a direct sum of all support of all substrings. Useful because if there are
 //      n reads passing through the entire vertex, the average support will be exactly n.
         size_t raw_support = 0;

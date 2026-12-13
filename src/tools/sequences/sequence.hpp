@@ -323,7 +323,17 @@ public:
     Sequence makeSequence() {
         return *this;
     }
+
+//    Depends only on the nucleotides, so equal sequences (operator==) hash equally whatever buffer or strand they view.
+    size_t hash() const;
 };
+
+namespace std {
+    template<>
+    struct hash<Sequence> {
+        size_t operator()(const Sequence &seq) const {return seq.hash();}
+    };
+}
 
 inline std::ostream &operator<<(std::ostream &os, const Sequence &s);
 

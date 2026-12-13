@@ -211,12 +211,31 @@ namespace ag {
         }
     };
 
+//    Named sets of vertices ("places of interest") for dot_viewer, which lists them and draws each as a subgraph.
+//    Printer::printDot writes a graph attribute place_<id> = "<title>" per place and a node attribute places="<id>,..."
+//    on every vertex in some place. Ids are made of letters, digits and dots; titles contain no double quotes.
+    class DotPlaces {
+    private:
+        std::vector<std::pair<std::string, std::string>> titles;
+        std::unordered_map<ConstVertexId, std::vector<std::string>> membership;
+    public:
+        void add(const std::string &id, const std::string &title, const std::vector<ConstVertexId> &vertices);
+        bool empty() const {return titles.empty();}
+        size_t size() const {return titles.size();}
+        const std::vector<std::pair<std::string, std::string>> &getTitles() const {return titles;}
+//        The ids of the places containing v, comma-separated ("" if none).
+        std::string placesOf(const Vertex &v) const;
+    };
+
     class Printer {
     private:
         VertexInfo vertexInfo = VertexInfo::EmptyObjInfo();
         EdgeInfo edgeInfo = EdgePrintStyles::simpleColorer("black");
+        DotPlaces places;
 
     public:
+//        The places printDot writes (not combined by operator+).
+        void setPlaces(DotPlaces new_places) {places = std::move(new_places);}
         Printer() = default;
         Printer(VertexInfo _vertexInfo, EdgeInfo _edgeInfo) : vertexInfo(_vertexInfo),
                 edgeInfo(_edgeInfo) {}
@@ -261,6 +280,8 @@ namespace ag {
 
         void printDot(std::ostream &os, const ag::Component &component) const {
             os << "digraph {\nnodesep = 0.5;\n";
+            for (const auto &place : places.getTitles())
+                os << "place_" << place.first << " = \"" << place.second << "\";\n";
             std::unordered_set<VertexId> extended;
             for (Edge &edge: component.edges()) {
                 extended.emplace(edge.getFinish().getId());
@@ -278,6 +299,9 @@ namespace ag {
                 os << " [";
                 os << "label=\"" + label + "\" ";
                 os << "tooltip=\"" + tooltip + "\" ";
+                const std::string in_places = places.placesOf(v);
+                if (!in_places.empty())
+                    os << "places=\"" << in_places << "\" ";
                 os << "style=filled fillcolor=\"" << (component.covers(v) ? color : "yellow") << "\"]\n";
             }
             for (Edge &edge: component.edges()) {
@@ -419,7 +443,8 @@ namespace ag {
                 Vertex::id_type incid = std::abs(edge.getStart().getInnerId());
                 size_t overlap_size = edge.overlapSize();
                 out << "L\t" << incid << "\t" << (incsign ? "+" : "-") << "\t" << outid << "\t"
-                    << (outsign ? "+" : "-") << "\t" << overlap_size << "M\tID:Z:" << GetEdgeNameForSaving(edge);
+                    << (outsign ? "+" : "-") << "\t" << overlap_size << "M\tID:Z:" << GetEdgeNameForSaving(edge)
+                    << "\tVT:A:" << VirtualTypeTag(edge.getVirtualType());
                 std::string color = join(":", edgeInfo.get_color_info(edge));
                 std::string tooltip = join(" : ", edgeInfo.get_tooltip_info(edge));
                 std::string label = join(" : ", edgeInfo.get_label_info(edge));

@@ -2,7 +2,10 @@
 
 #include "dll_path.hpp"
 #include "sequences/contigs.hpp"
+#include "common/id_index.hpp"
 #include <omp.h>
+#include <fstream>
+#include <algorithm>
 #include <map>
 #include <sstream>
 #include <unordered_set>
@@ -92,6 +95,11 @@ void ag::DLLAlignmentStorage::logChange(Contig &contig, const std::unordered_set
             if (hasRecords(e))
                 collect(getRecords(e.getId()));
     }
+    logPositions(contig, path, std::move(positions), source);
+}
+
+void ag::DLLAlignmentStorage::logPositions(Contig &contig, DLLAlignmentPath &path,
+                                           std::vector<DLLPathPosition> positions, const std::string &source) {
     std::sort(positions.begin(), positions.end(), [](const DLLPathPosition &a, const DLLPathPosition &b) {
         return std::make_tuple(a->seg.left, a->seg.right, &*a) < std::make_tuple(b->seg.left, b->seg.right, &*b);
     });
@@ -148,6 +156,75 @@ void ag::DLLAlignmentStorage::addContig(Contig &contig, DLLAlignmentPath &&p) {
             VERIFY(false);
         }
     }
+}
+
+//    Per forward contig: ">name", its sequence, then for the contig and its rc a line with the number of fragments and a
+//    line per fragment: "V vid" or "E vid eid", then the contig segment [left, right) and the cuts.
+void ag::DLLAlignmentStorage::save(const std::experimental::filesystem::path &file) {
+    std::ofstream os(file);
+    for (Contig &contig : contigs) {
+        if (contig.getInnerId()[0] == '-')
+            continue;
+        os << ">" << contig.getInnerId() << "\n" << contig.getSeq() << "\n";
+        for (const std::string &name : {contig.getInnerId(), "-" + contig.getInnerId()}) {
+            DLLAlignmentPath &path = alignments.at(name);
+            os << path.calculateSize() << "\n";
+            for (AlignmentFragment &fragment : path) {
+                if (fragment.isInnerFragment())
+                    os << "V " << fragment.vertex.innerId();
+                else
+                    os << "E " << fragment.edge.innerId().vid << " " << fragment.edge.innerId().eid;
+                os << " " << fragment.seg.left << " " << fragment.seg.right << " " << fragment.cut_left << " "
+                   << fragment.cut_right << "\n";
+            }
+        }
+    }
+}
+
+void ag::DLLAlignmentStorage::load(const std::experimental::filesystem::path &file) {
+    VERIFY(contigs.empty());
+    AssemblyGraph &graph = getGraph();
+    IdIndex<Vertex> index(graph.vertices().begin(), graph.vertices().end());
+    std::ifstream is(file);
+    VERIFY_MSG(is.good(), "Can not open path file " + file.string());
+    std::string name;
+    while (is >> name) {
+        VERIFY(name[0] == '>');
+        std::string seq;
+        is >> seq;
+        contigs.emplace_back(Sequence(seq), name.substr(1));
+        Contig &contig = contigs.back();
+        contigs.push_back(contig.RC());
+        for (Contig *strand : {&contig, &contigs.back()}) {
+            size_t n;
+            is >> n;
+            DLLAlignmentPath path;
+            for (size_t i = 0; i < n; i++) {
+                std::string type;
+                Vertex::id_type vid;
+                is >> type >> vid;
+                VertexId vertex;
+                EdgeId edge;
+                if (type == "V") {
+                    vertex = index.getById(vid).getId();
+                } else {
+                    VERIFY(type == "E");
+                    int eid;
+                    is >> eid;
+                    for (Edge &e : index.getById(vid))
+                        if (e.getInnerId() == EdgeIdType(vid, eid))
+                            edge = e.getId();
+                    VERIFY(edge.valid());
+                }
+                size_t left, right, cut_left, cut_right;
+                is >> left >> right >> cut_left >> cut_right;
+                path.push_back(AlignmentFragment(Segment<Contig>(*strand, left, right), vertex, edge, cut_left,
+                                                 cut_right));
+            }
+            addContig(*strand, std::move(path));
+        }
+    }
+    VERIFY_MSG(is.eof(), "Malformed path file " + file.string());
 }
 
 ag::DLLAlignmentStorage::DLLPathPosition ag::DLLAlignmentStorage::insertBefore(Edge &edge, DLLPathPosition pos,
@@ -251,13 +328,13 @@ void ag::DLLAlignmentStorage::keepFinish(DLLPathPosition pos) {
 void ag::DLLAlignmentStorage::fireDeleteEdge(Edge &e) {
     if (!hasRecords(e))
         return;
-    std::unordered_map<Contig *, std::unordered_set<VertexId>> touched;
     for (DLLPathPosition &pos : getRecords(e.getId())) {
         if (!pos.valid()) continue;
+        Contig &contig = pos->seg.contig();
 //        Neighbouring fragments may be changed by threads deleting other edges of the same path.
-        std::lock_guard<std::mutex> guard(pathLock(pos->seg.contig()));
-        recordTouch(touched, *pos);
-        if (!pos.extracted()) {
+        std::lock_guard<std::mutex> guard(pathLock(contig));
+        const bool in_path = !pos.extracted();
+        if (in_path) {
 //            A suffix (prefix) edge spells its start (finish), so the fragment becomes an inner fragment there unless
 //            the linked neighbour already ends (starts) at it. Only this fragment goes: the vertices of a linked run
 //            of suffix (prefix) edges before (after) it are live proper infixes of the contig and stay in the path.
@@ -276,11 +353,29 @@ void ag::DLLAlignmentStorage::fireDeleteEdge(Edge &e) {
                 keepFinish(pos);
             }
         }
+//        The changed part of the path: two fragments on each side of the deleted one (the inner fragments just inserted
+//        and the fragments they meet). Logged before the lock is released: erased fragments are freed, so positions
+//        cannot be kept past it.
+        std::vector<DLLPathPosition> around;
+        DLLAlignmentPath *path = nullptr;
+        if (log_stream && in_path) {
+            path = &alignments.at(contig.getInnerId());
+            DLLPathPosition p = pos;
+            for (size_t i = 0; i < 2 && p != path->begin(); i++) {
+                p = p.prev();
+                around.push_back(p);
+            }
+            p = pos;
+            for (size_t i = 0; i < 2 && p.next() != path->end(); i++) {
+                p = p.next();
+                around.push_back(p);
+            }
+        }
         pos.erase();
+        if (!around.empty())
+            logPositions(contig, *path, std::move(around), "fireDeleteEdge");
     }
     edge_map.erase(e.getId());
-    for (auto &p : touched)
-        logChange(*p.first, p.second, "fireDeleteEdge");
 }
 
 void ag::DLLAlignmentStorage::fireEdgeToSupreVertex(Vertex &v, Edge &e) {
@@ -307,6 +402,63 @@ void ag::DLLAlignmentStorage::fireEdgeToSupreVertex(Vertex &v, Edge &e) {
         if (drawer)
             drawer->draw(*p.first, {p.second.begin(), p.second.end()}, "fireEdgeToSupreVertex");
     }
+}
+
+//    A cut vertex has incoming edges only if its start is not cut and outgoing edges only if its end is not, so a fragment
+//    on the vertex may lose letters at both ends, one on an entering edge only at its end and one on a leaving edge only
+//    at its start. Each strand's call handles its old vertex and the edges entering and leaving it; across the two calls
+//    every edge is handled once (the other strand's edges carry the rc contigs).
+void ag::DLLAlignmentStorage::fireCutVertex(const VertexCut &cut) {
+    std::unordered_map<Contig *, std::unordered_set<VertexId>> touched;
+    Vertex &old_vertex = cut.oldVertex();
+    Vertex &new_vertex = cut.newVertex();
+//    The fragment at pos without the parts in the first lo and last hi letters of its vertex or edge, or an invalid
+//    fragment if nothing is left.
+    auto clip = [](const AlignmentFragment &f, size_t lo, size_t hi, VertexId vertex, EdgeId edge) {
+        const size_t trim_left = f.cut_left >= lo ? 0 : lo - f.cut_left;
+        const size_t trim_right = f.cut_right >= hi ? 0 : hi - f.cut_right;
+        if (trim_left + trim_right >= f.seg.size())
+            return AlignmentFragment();
+        Segment<Contig> seg(f.seg.contig(), f.seg.left + trim_left, f.seg.right - trim_right);
+        return AlignmentFragment(seg, vertex, edge, f.cut_left + trim_left - lo, f.cut_right + trim_right - hi);
+    };
+    auto moveFragments = [&](PositionRecord &record, size_t lo, size_t hi, Vertex *to_vertex, Edge *to_edge) {
+        for (DLLPathPosition &pos : record) {
+            if (!pos.valid())
+                continue;
+            std::lock_guard<std::mutex> guard(pathLock(pos->seg.contig()));
+            recordTouch(touched, *pos);
+            if (!pos.extracted()) {
+                AlignmentFragment f = clip(*pos, lo, hi, to_vertex ? to_vertex->getId() : VertexId(),
+                                           to_edge ? to_edge->getId() : EdgeId());
+                if (f.valid()) {
+                    if (to_vertex)
+                        insertBefore(*to_vertex, pos, f);
+                    else
+                        insertBefore(*to_edge, pos, f);
+                }
+            }
+            pos.erase();
+        }
+    };
+    if (hasRecords(old_vertex)) {
+        moveFragments(getRecords(old_vertex.getId()), cut.startCut(), cut.endCut(), &new_vertex, nullptr);
+        vertex_map.erase(old_vertex.getId());
+    }
+    for (Edge &in : old_vertex.incoming()) {
+        if (!hasRecords(in))
+            continue;
+        moveFragments(getRecords(in.getId()), 0, cut.endCut(), nullptr, &cut.replacement(in));
+        edge_map.erase(in.getId());
+    }
+    for (Edge &out : old_vertex) {
+        if (!hasRecords(out))
+            continue;
+        moveFragments(getRecords(out.getId()), cut.startCut(), 0, nullptr, &cut.replacement(out));
+        edge_map.erase(out.getId());
+    }
+    for (auto &p : touched)
+        logChange(*p.first, p.second, "fireCutVertex");
 }
 
 void ag::DLLAlignmentStorage::fireReplacePath(const PathReplacement &rep) {
@@ -747,6 +899,33 @@ std::vector<std::string> ag::DLLAlignmentStorage::passingForwardContigs(const Ve
         const std::string &name = pos->seg.contig().getInnerId();
         if (!startsWith(name, "-") && seen.insert(name).second)
             res.push_back(name);
+    }
+    return res;
+}
+
+std::vector<std::string> ag::DLLAlignmentStorage::forwardContigNames() const {
+    std::vector<std::string> res;
+    for (const auto &it : alignments)
+        if (!startsWith(it.first, "-"))
+            res.push_back(it.first);
+    std::sort(res.begin(), res.end());
+    return res;
+}
+
+std::vector<ag::VertexId> ag::DLLAlignmentStorage::pathVertices(const std::string &contig_name) {
+    std::vector<VertexId> res;
+    std::unordered_set<VertexId> seen;
+    auto add = [&res, &seen](Vertex &v) {
+        if (seen.insert(v.getId()).second)
+            res.push_back(v.getId());
+    };
+    for (AlignmentFragment &f : alignments.at(contig_name)) {
+        if (f.isInnerFragment()) {
+            add(*f.vertex);
+        } else if (f.isEdgeSegment()) {
+            add(f.edge->getStart());
+            add(f.edge->getFinish());
+        }
     }
     return res;
 }

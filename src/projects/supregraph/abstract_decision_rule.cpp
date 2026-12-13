@@ -1,4 +1,42 @@
 #include "abstract_decision_rule.hpp"
+#include <algorithm>
+
+namespace {
+//    The smallest left cut of the reads starting in v (non-empty paths and subreads): how far v's start can be cut.
+    size_t SmallestLeftCut(const ag::AlignedReadStorage &reads, ag::Vertex &v) {
+        size_t res = v.size();
+        for (const ag::AlignedReadDirection &dir : reads.getOutgoingReads(v))
+            res = std::min(res, dir.leftCut());
+        for (const ag::AlignedReadDirection &dir : reads.getSubstringReads(v.getId()))
+            res = std::min(res, dir.leftCut());
+        return res == v.size() ? 0 : res;
+    }
+}
+
+std::pair<size_t, size_t> spg::DecisionRule::judgeCuts(const ag::AlignedReadStorage &reads, ag::Vertex &v, bool start,
+                                                       bool end) const {
+    if (v == v.rc())
+        return {0, 0};
+    for (ag::Edge &e : v)
+        if (e.getFinish() == v || e.getFinish() == v.rc())
+            return {0, 0};
+    for (ag::Edge &e : v.incoming())
+        if (e.getStart() == v || e.getStart() == v.rc())
+            return {0, 0};
+    size_t start_cut = start && v.inDeg() == 0 ? SmallestLeftCut(reads, v) : 0;
+    size_t end_cut = end && v.outDeg() == 0 ? SmallestLeftCut(reads, v.rc()) : 0;
+    for (ag::Edge &e : v)
+        start_cut = std::min(start_cut, e.rc().truncSize() == 0 ? 0 : e.rc().truncSize() - 1);
+    for (ag::Edge &e : v.incoming())
+        end_cut = std::min(end_cut, e.truncSize() == 0 ? 0 : e.truncSize() - 1);
+    const size_t k = v.size() >= reads.getK() ? reads.getK() : v.size();
+    const size_t room = v.size() - k;
+    if (start_cut + end_cut > room) {
+        start_cut = std::min(start_cut, room);
+        end_cut = room - start_cut;
+    }
+    return {start_cut, end_cut};
+}
 
 //TODO: move filling from read set here.
 //TODO: add edge detachment to resolution plan and move final check here.

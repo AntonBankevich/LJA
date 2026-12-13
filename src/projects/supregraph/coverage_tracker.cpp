@@ -1,5 +1,9 @@
 #include "coverage_tracker.hpp"
+#include <algorithm>
 #include <cmath>
+#include <fstream>
+#include <iomanip>
+#include <limits>
 
 using namespace spg;
 
@@ -10,6 +14,28 @@ CoverageTracker::CoverageTracker(AssemblyGraph &graph, ag::AlignedReadStorage &s
     total_bases = windowCapacity(1);
     kpomer_multiplier = multiplier(graph.getK() + 1);
     fillFromStorage(logger, threads);
+}
+
+CoverageTracker::CoverageTracker(AssemblyGraph &graph, ag::AlignedReadStorage &storage,
+                                 const std::experimental::filesystem::path &file) :
+        ag::AlignedReadStorageListener(storage, "CoverageTracker"), SPGListener(graph, "CoverageTracker"),
+        graph(graph), storage(&storage) {
+    std::ifstream is(file);
+    VERIFY_MSG(is.good(), "Can not open coverage tracker file " + file.string());
+    size_t n;
+    is >> total_bases >> kpomer_multiplier >> n;
+    window_capacity.resize(n);
+    for (double &c : window_capacity)
+        is >> c;
+    VERIFY_MSG(!is.fail(), "Malformed coverage tracker file " + file.string());
+}
+
+void CoverageTracker::save(const std::experimental::filesystem::path &file) const {
+    std::ofstream os(file);
+    os << std::setprecision(std::numeric_limits<double>::max_digits10);
+    os << total_bases << " " << kpomer_multiplier << " " << window_capacity.size() << "\n";
+    for (double c : window_capacity)
+        os << c << "\n";
 }
 
 void CoverageTracker::fillLengthHistogram(ag::AlignedReadStorage &storage, size_t threads) {
@@ -60,8 +86,7 @@ void CoverageTracker::adjustSingleSupport(ag::CoverageSamples &info, ag::Coverag
         __int64_t raw_delta = __int64_t(overlap_right - overlap_left - unit_size + 1) * mult;
         double delta = double(raw_delta) * m;
 //        Reads are replayed concurrently, and several of them may update the same vertex.
-#pragma omp atomic
-        info.support += delta;
+        info.support.atomicAdd(delta);
 #pragma omp atomic
         view.sample.raw_support += raw_delta;
 #pragma omp atomic
@@ -160,7 +185,8 @@ bool CoverageTracker::checkConsistency(std::ostream &os) {
             bool windows_zero = true;
             for (ag::CoverageSamples::SampleView view : v.coverage_info.getSamples())
                 windows_zero = windows_zero && view.sample.raw_support == 0;
-            if (!windows_zero || v.coverage_info.raw_support != 0 || std::abs(v.coverage_info.support) > 1e-6) {
+//            support is a sum of fractional weights: after a whole run of adding and subtracting, rounding leaves ~1e-5.
+            if (!windows_zero || v.coverage_info.raw_support != 0 || std::abs(v.coverage_info.support) > 1e-3) {
                 os << "CoverageTracker: vertex " << v.getId() << " keeps raw_support=" << v.coverage_info.raw_support
                    << " support=" << v.coverage_info.support << (windows_zero ? "" : " (some window nonzero)")
                    << " after subtracting all stored reads" << std::endl;

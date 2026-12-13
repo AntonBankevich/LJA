@@ -266,7 +266,7 @@ namespace ag_test {
 //    stored by a fresh tracker.
     inline std::map<std::string, int> NormalizeSuffixRecord(const ag::SuffixRecord &rec) {
         std::map<std::string, int> m;
-        for (const std::pair<Sequence, int> &p : rec.getSuffixes()) {
+        for (const auto &p : rec.getSuffixes()) {
             if (p.second <= 0)
                 continue;
             ag::GraphPath path(rec.getEdge().getFinish(), p.first);

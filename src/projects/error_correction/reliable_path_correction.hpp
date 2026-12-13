@@ -2,6 +2,7 @@
 
 #include "reliable_vertex_correction.hpp"
 #include "path_alternatives.hpp"
+#include <optional>
 
 namespace ag {
 //    Corrects the tips/segments produced by AbstractReliableVertexSplittingCorrectionAlgorithm by
@@ -21,6 +22,10 @@ namespace ag {
     private:
         AlignedSearchParams search_params;
         Tournament tournament;
+        std::optional<DivergenceLimit> dissimilarity;
+//        With dissimilar-tip trimming: whether nothing within the dissimilarity limit is similar to tip and the graph
+//        offers a route at least as long as tip.
+        bool dissimilarWithLongAlternative(const GraphPath &tip) const;
     protected:
         PartCorrection correctSegment(const ag::GraphPath &segment) override;
         PartCorrection correctTip(const ag::GraphPath &tip) override;
@@ -32,5 +37,9 @@ namespace ag {
                 AbstractReliableVertexSplittingCorrectionAlgorithm("ReliablePathCorrector"),
                 search_params(search_params),
                 tournament(divergence_factor, min_diff_factor, search_params.divergence) {}
+
+//        A tip counts as dissimilar to everything (setTrimDissimilarTips) only if the search finds no alternative within
+//        limit either, e.g. the loosest divergence a later pass allows. Default: the search's own divergence.
+        void setDissimilarityLimit(DivergenceLimit limit) {dissimilarity = limit;}
     };
 }

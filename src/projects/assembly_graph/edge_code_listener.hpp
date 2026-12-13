@@ -17,6 +17,7 @@ namespace ag {
 //        distinct first code nucleotides.
         bool checkConsistency(std::ostream &os) override;
         void fireReplacePath(const PathReplacement &replacement) override;
+        void fireCutVertex(const VertexCut &cut) override;
         void fireMergePathToEdge(const RAGraphPath &path, Edge &new_edge) override;
         void fireMergeTipsToEdge(Edge &new_edge, Edge &left, Edge &right,
                                  const AlignmentForm &, const AlignmentForm &) override;

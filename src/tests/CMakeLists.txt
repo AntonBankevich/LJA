@@ -31,6 +31,9 @@ add_executable(tests test_repeat_resolution/test_mdbg.cpp test_repeat_resolution
         test_assembly_graph/test_vertex_bucket.cpp
         test_assembly_graph/test_sequence_concat.cpp
         test_assembly_graph/test_read_loader.cpp
-        test_assembly_graph/test_multiplicity_network.cpp)
+        test_assembly_graph/test_multiplicity_network.cpp
+        test_assembly_graph/test_hanging_cut.cpp
+        test_assembly_graph/test_bulge_alternatives.cpp
+        test_assembly_graph/test_path_polishing.cpp)
 target_include_directories(tests PRIVATE test_assembly_graph)
-target_link_libraries(tests gtest gtest_main lja_spg lja_dbg lja_alignment lja_ec)
+target_link_libraries(tests gtest gtest_main lja_spg lja_dbg lja_alignment lja_ec lja_homopolish)

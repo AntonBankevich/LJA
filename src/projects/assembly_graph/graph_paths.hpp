@@ -13,6 +13,10 @@ namespace ag {
     class SegmentIterator;
     class PathPosition;
 
+//    The code an edge will have after AssemblyGraph::resetEdgeCodes. Passed to the reset's listeners, which see the
+//    graph with its old codes still in place.
+    typedef std::function<Sequence(const Edge &)> EdgeCodeFunction;
+
 //    Invariants for normal paths. They do not have to be always fulfilled but need to keep track of them.
 //    1. If edge in the path is neither first, nor last, its full sequence is a substring of the path sequence.
 //    2. No prefix edges on start.
@@ -139,6 +143,11 @@ namespace ag {
 //        count form, since that trimming is exactly what used to make reads lose credit for anchors they
 //        genuinely cover. Kept only so any dormant/future caller doesn't silently reintroduce that rule.
         void invalidate() {*this = {};}
+//        The path's first (last) vertex becomes new_start (new_finish), which spells it without its first (last) d
+//        letters (a vertex trimmed at that end, see VertexCut); codes are unchanged and the left (right) cut decreases
+//        by d, which it must cover.
+        void replaceStartVertex(Vertex &new_start, size_t d);
+        void replaceFinishVertex(Vertex &new_finish, size_t d);
         void setCutLeft(size_t value);
         void setCutRight(size_t value);
         void operator+=(const GraphPath &other);
@@ -156,7 +165,9 @@ namespace ag {
         ag::GraphPath &addStep(Edge &edge) {*this += Segment<Edge>(edge, 0, 1);return *this;}
         ag::GraphPath & extend(const Sequence &seq);
         ag::GraphPath &fastExtend(const Sequence &seq);
-        void resetEdgeCodes();
+//        Rewrites the codes of the path in the codes new_code gives (forward and rc); the path is walked with the
+//        graph's current codes, so this runs before the graph changes them.
+        void resetEdgeCodes(const EdgeCodeFunction &new_code);
 
         void forcePushBack(Edge &edge);
         void forcePushFront(Edge &edge);
@@ -194,13 +205,16 @@ namespace ag {
     };
 
 
+//    Read back by GraphPath::Load. A legacy path (a subread of a deleted vertex) is written as "L" followed by the ids of
+//    its deleted vertex and that vertex's rc and its cuts; an invalid path as "0 0 F: R: 0 0".
     inline std::ostream &operator<<(std::ostream &os, const GraphPath &path) {
-        // Change this when vertex hierarchy is saved
-        if (path.valid() && !path.isLegacy())
+        if (path.isLegacy())
+            return os << "L " << path.getStartId().innerId() << " " << path.RC().getStartId().innerId() << " "
+                      << path.leftCut() << " " << path.rightCut();
+        if (path.valid())
             return os << path.getStart().getInnerId() << " " << path.getFinish().rc().getInnerId() << " F:" <<
                       path.getFSplits() << " R:" << path.getRSplits() << " " << path.leftCut() << " " << path.rightCut();
-        else
-            return os << "0 0 F: R: 0 0";
+        return os << "0 0 F: R: 0 0";
     }
 
     class PathPosition {
@@ -309,6 +323,9 @@ namespace ag {
         void push_front(Edge &edge) const {if(rc) *path += edge.rc(); else path->push_front(edge);}
         void push_back(Edge &edge) const {if(rc) path->push_front(edge.rc()); else *path += edge;}
         void replace_front(Edge &edge) const {if(rc) path->replace_back(edge.rc()); else path->replace_front(edge);}
+        void replaceStartVertex(Vertex &new_start, size_t d) const {
+            if (rc) path->replaceFinishVertex(new_start.rc(), d); else path->replaceStartVertex(new_start, d);
+        }
         void replace_back(Edge &edge) const {if(rc) path->replace_front(edge.rc()); else path->replace_back(edge);}
         void replace_front(const GraphPath &old_prefix, const GraphPath &new_prefix) const {
             if(rc) this->path->replace_back(old_prefix.RC(), new_prefix.RC());

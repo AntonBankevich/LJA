@@ -216,6 +216,58 @@ Vertex &AssemblyGraph::extendVertexLockFree(Edge &suffix_edge, VertexBucket::Sub
     return v;
 }
 
+Vertex &AssemblyGraph::cutHangingVertexLockFree(Vertex &v, size_t start_cut, size_t end_cut,
+                                                VertexBucket::Subbucket *sub) {
+    if (start_cut == 0 && end_cut == 0)
+        return v;
+    VERIFY(v != v.rc());
+    VERIFY(start_cut == 0 || v.inDeg() == 0);
+    VERIFY(end_cut == 0 || v.outDeg() == 0);
+    VERIFY(start_cut + end_cut + getK() <= v.size());
+//    Collected before any edge is added.
+    std::vector<EdgeId> incoming;
+    std::vector<EdgeId> outgoing;
+    for (Edge &in : v.incoming()) {
+        VERIFY(in.getStart() != v && in.getStart() != v.rc());
+        VERIFY(end_cut < in.truncSize());
+        incoming.push_back(in.getId());
+    }
+    for (Edge &out : v) {
+        VERIFY(out.getFinish() != v && out.getFinish() != v.rc());
+        VERIFY(start_cut < out.rc().truncSize());
+        outgoing.push_back(out.getId());
+    }
+    Vertex &res = createVertex(v.getSeq().Subseq(start_cut, v.size() - end_cut), sub);
+//    y -> v spells y + t with v a suffix of y + t: y -> res spells y + t without its last end_cut letters, which ends with
+//    res. Its rc res.rc() -> y.rc() keeps its tail: res.rc() + tail still ends with y.rc(), as t is longer than end_cut.
+//    Symmetrically v -> z keeps its tail and its rc loses its last start_cut letters.
+    std::unordered_map<EdgeId, EdgeId> edges;
+    std::vector<EdgeId> new_edges;
+    auto add_replacement = [&](Edge &old_edge, Vertex &from, Vertex &to, const Sequence &tseq, const Sequence &rctseq) {
+        Edge &new_edge = addEdgeLockFree(from, to, tseq, rctseq);
+        if (old_edge.getVirtualType() != VirtualType::unset)
+            new_edge.setVirtualType(old_edge.getVirtualType());
+        new_edge.setCorporeal(false);
+        new_edge.rc().setCorporeal(false);
+        edges[old_edge.getId()] = new_edge.getId();
+        edges[old_edge.rc().getId()] = new_edge.rc().getId();
+        new_edges.push_back(new_edge.getId());
+    };
+    for (EdgeId eid : incoming)
+        add_replacement(*eid, eid->getStart(), res, eid->truncSeq().Subseq(0, eid->truncSize() - end_cut),
+                        eid->rc().truncSeq());
+    for (EdgeId eid : outgoing)
+        add_replacement(*eid, res, eid->getFinish(), eid->truncSeq(),
+                        eid->rc().truncSeq().Subseq(0, eid->rc().truncSize() - start_cut));
+    fireCutVertex(VertexCut(v, res, start_cut, end_cut, edges));
+    isolateAndMarkLockFree(v);
+    for (EdgeId eid : new_edges) {
+        eid->setCorporeal(true);
+        eid->rc().setCorporeal(true);
+    }
+    return res;
+}
+
 //    A real prefix or suffix edge is virtually so.
 static void SetSPVirtualType(Edge &edge) {
     edge.setVirtualType(edge.isPrefix() && edge.isSuffix() ? VirtualType::merge :
@@ -423,6 +475,14 @@ AssemblyGraph::resolveCoreVertex(Vertex &core, const VertexResolutionPlan &resol
             }
         }
     }
+//    An edge of core in no pair leaves its far vertex hanging once core is isolated (see VertexResolutionResult). Reads
+//    entering by it end inside core, which its start spells (a suffix edge), so they end in the start.
+    for (Edge &in : core.incoming())
+        if (resolution.incEdgeConnections(in) == 0)
+            result.addHanging(in.getStart(), true);
+    for (Edge &out : core)
+        if (resolution.outEdgeConnections(out) == 0)
+            result.addHanging(out.getFinish(), false);
     fireResolveVertex(core, result);
     isolateAndMarkLockFree(core);
     for (EdgeId eid : new_edges) {
@@ -878,23 +938,31 @@ namespace {
         res.erase(std::unique(res.begin(), res.end()), res.end());
         return res;
     }
+
+//    Runs f with the isolation lock set of vertex taken. The set is read while vertex and vertex.rc() are locked, then
+//    taken in full. A concurrent isolation of a neighbour may have changed it in between; then it is read again.
+    template<class F>
+    auto WithIsolationLock(Vertex &vertex, F f) -> decltype(f()) {
+        while (true) {
+            std::vector<VertexId> lock_set;
+            {
+                Locker<VertexId> own = Locker<VertexId>::FromVector({vertex.getId(), vertex.rc().getId()});
+                lock_set = IsolationLockSet(vertex);
+            }
+            Locker<VertexId> locker = Locker<VertexId>::FromVector(lock_set);
+            if (IsolationLockSet(vertex) == lock_set)
+                return f();
+        }
+    }
 }
 
 void AssemblyGraph::isolateAndMark(Vertex &vertex) {
-//    The lock set is read while vertex and vertex.rc() are locked, then taken in full. A concurrent isolation of a
-//    neighbour may have changed it in between; then it is read again.
-    while (true) {
-        std::vector<VertexId> lock_set;
-        {
-            Locker<VertexId> own = Locker<VertexId>::FromVector({vertex.getId(), vertex.rc().getId()});
-            lock_set = IsolationLockSet(vertex);
-        }
-        Locker<VertexId> locker = Locker<VertexId>::FromVector(lock_set);
-        if (IsolationLockSet(vertex) == lock_set) {
-            isolateAndMarkLockFree(vertex);
-            return;
-        }
-    }
+    WithIsolationLock(vertex, [&]() {isolateAndMarkLockFree(vertex);});
+}
+
+//    The same locking as isolateAndMark: the cut replaces exactly the edges isolation removes.
+Vertex &AssemblyGraph::cutHangingVertex(Vertex &v, size_t start_cut, size_t end_cut, VertexBucket::Subbucket *sub) {
+    return WithIsolationLock(v, [&]() -> Vertex & {return cutHangingVertexLockFree(v, start_cut, end_cut, sub);});
 }
 
 Edge &AssemblyGraph::mergePathToEdge(const GraphPath &path) {
@@ -1057,19 +1125,21 @@ Edge &AssemblyGraph::mergeTipsToEdge(Edge &leftEdge, Edge &rightEdge, AlignmentF
     return new_edge;
 }
 
+//    Virtually suffix and merge edges get empty codes too: their start has no other outgoing edge to tell them from.
+Sequence AssemblyGraph::ResetCode(const Edge &edge) {
+    if(edge.isSuffix() || edge.isVirtualSuffix() || edge.isMerge())
+        return {};
+    return edge.truncSeq().Subseq(0, 1);
+}
+
 //    TODO: Make it run in parallel
 void AssemblyGraph::resetEdgeCodes(logging::Logger &logger, size_t threads) {
     logger.info() << "Resetting edge codes" << std::endl;
-    this->fireResetEdgeCodes(logger, threads, *this);
+    this->fireResetEdgeCodes(logger, threads, *this, &AssemblyGraph::ResetCode);
     size_t code_size = 0;
-//    Virtually suffix and merge edges get empty codes too (their start has no other outgoing edge to tell them from), as
-//    GraphPath::resetEdgeCodes assumes.
     for(Edge &edge : edges()) {
         code_size += edge.edge_code.size();
-        if(edge.isSuffix() || edge.isVirtualSuffix() || edge.isMerge())
-            edge.edge_code = Sequence();
-        else
-            edge.edge_code = edge.truncSeq().Subseq(0, 1);
+        edge.edge_code = ResetCode(edge);
     }
     logger.info() << "Finished resetting edge codes. Reduced total code size from " << code_size << " to " << edgeCount() << std::endl;
 }

@@ -1,6 +1,7 @@
 #include "supregraph.hpp"
 #include "assembly_graph/ag_algorithms.hpp"
 #include "common/omp_utils.hpp"
+#include <map>
 
 using namespace ag;
 
@@ -225,6 +226,25 @@ namespace spg {
         return res;
     }
 
+    std::vector<HangingCutTask> CollectHangingCuts(const std::vector<std::pair<VertexId, bool>> &hanging) {
+        std::map<VertexId, HangingCutTask> tasks;
+        for (const auto &it : hanging) {
+            Vertex &v = *it.first;
+            if (v.marked())
+                continue;
+            Vertex &canonical = v.getCanonical();
+//            On the other strand the hanging end is a hanging start and vice versa.
+            const bool end = canonical == v ? it.second : !it.second;
+            HangingCutTask &task = tasks.emplace(canonical.getId(),
+                                                 HangingCutTask{canonical.getId(), false, false}).first->second;
+            (end ? task.end : task.start) = true;
+        }
+        std::vector<HangingCutTask> res;
+        for (const auto &it : tasks)
+            res.push_back(it.second);
+        return res;
+    }
+
     void MergeAllSPG(logging::Logger &logger, size_t threads, Supregraph &graph) {
         MergeUnbranchingPaths(logger, threads, graph, AllUnbranchingPaths(logger, threads, graph));
         logger.trace() << "Removing isolated vertices" << std::endl;
@@ -242,7 +262,7 @@ namespace spg {
     }
 
     size_t SimpleRemoveUncovered(logging::Logger &logger, size_t threads, Supregraph &spg) {
-        logger.trace() << "Removing completely uncovered edges" << std::endl;
+        logger.info() << "Removing uncovered vertices" << std::endl;
         omp_set_num_threads(threads);
         std::vector<VertexId> vertices_to_delete;
         for (Vertex &v : spg.verticesUnique())
@@ -294,7 +314,7 @@ namespace spg {
 //             res += vertices_to_delete.size();
 //             vertices_to_delete.clear();
 //         }
-        logger.trace() << "Finished removing completely uncovered vertices." << std::endl;
+        logger.info() << "Removed " << res << " uncovered vertices" << std::endl;
         MergeAllSPG(logger, threads, spg);
         return res;
     }

@@ -6,6 +6,7 @@
 #include <common/omp_utils.hpp>
 #include <common/zip_utils.hpp>
 #include <unordered_set>
+#include <numeric>
 #include <utility>
 #include <vector>
 #include <iostream>
@@ -247,7 +248,8 @@ struct ContigInfo {
         } */
     }
 
-    string GenerateConsensus(Logger & logger){
+//    uncompressed_cuts gets the positions of cuts on the returned sequence, in the order of cuts.
+    string GenerateConsensus(Logger & logger, const std::vector<CompressedCut> &cuts, std::vector<size_t> &uncompressed_cuts){
         std::stringstream ss;
         vector<int> quantities(256);
         std::ofstream debug;
@@ -261,12 +263,29 @@ struct ContigInfo {
         }
         logger.debug() << " Consenus for contig " << name << " calculated "<<std::endl;
         string consensus;
-
+//        Cuts are answered in the order of their positions as the blocks (a single position or a whole complex region)
+//        are emitted; emitted counts the characters written so far.
+        uncompressed_cuts.assign(cuts.size(), 0);
+        std::vector<size_t> cut_order(cuts.size());
+        std::iota(cut_order.begin(), cut_order.end(), size_t(0));
+        std::stable_sort(cut_order.begin(), cut_order.end(),
+                         [&cuts](size_t a, size_t b) {return cuts[a].pos < cuts[b].pos;});
+        size_t next_cut = 0;
+        size_t emitted = 0;
+        auto answer_cuts = [&](size_t block_start, size_t block_end, size_t before, size_t after) {
+            while (next_cut < cut_order.size() && cuts[cut_order[next_cut]].pos < block_end) {
+                const CompressedCut &cut = cuts[cut_order[next_cut]];
+                uncompressed_cuts[cut_order[next_cut]] = (cut.pos <= block_start || !cut.snap_right) ? before : after;
+                next_cut++;
+            }
+        };
 
         for (size_t i = 0; i < len; ) {
             if (!complex_regions.empty() && complex_regions[cur_complex_ind].first == i ) {
                 consensus = complex_strings[i][complex_strings[i].size() - 1];
                 ss << consensus;
+                answer_cuts(i, i + complex_regions[cur_complex_ind].second, emitted, emitted + consensus.size());
+                emitted += consensus.size();
                 auto check = checkMSAConsensus(consensus, complex_strings[i]);
  //            logger.info() << "consensus of " << complex_strings[start_pos].size() << ": " << consensus.length() <<std::endl << "At position " <<start_pos <<std::endl;
                 if (!check.empty()){
@@ -309,9 +328,12 @@ struct ContigInfo {
                     ss << sequence[i];
                     total_count++;
                 }
+                answer_cuts(i, i + 1, emitted, emitted + size_t(cov));
+                emitted += size_t(cov);
                 i++;
             }
         }
+        answer_cuts(len, size_t(-1), emitted, emitted);
         logger.trace() <<"Contig " << name << " uncompressed length: " << sequence.length() << " processed." <<std::endl;
         logger.trace() << "Zero covered (after filtering) " << zero_covered <<std::endl;
 //Constants;
@@ -331,6 +353,8 @@ struct AssemblyInfo {
 
 //We do not believe matches on the ends of match region, DO WE?
     static const size_t MATCH_EPS = 0;
+//    A vote at a position where the read disagrees with the contig: it is not counted.
+    static constexpr uint16_t NO_VOTE =std::numeric_limits<uint16_t>::max();
 
     static const size_t BATCH_SIZE = 100000;
 
@@ -534,10 +558,20 @@ struct AssemblyInfo {
         return res;
     }
 
-    void processReadPair (logging::Logger &logger, string& read, AlignmentInfo& aln) {
-//        logger.info() << read.id <<std::endl;
-        if (contigs.find(aln.contig_id) == contigs.end())
-            return;
+//    What one read contributes to its contig: the homopolymer lengths it votes for along each matched block (0 where it
+//    disagrees with the contig) and its sequences of the complex regions it traverses completely. Votes are collected in
+//    parallel and applied in the order of the reads, so the capped counters keep the same votes whatever the threads.
+    struct ReadVotes {
+        ContigInfo *contig = nullptr;
+        std::vector<std::pair<size_t, std::vector<uint16_t>>> blocks;  // (contig coordinate of the first vote, votes)
+        std::vector<std::pair<size_t, string>> complex;  // (complex region start, read sequence)
+    };
+
+    ReadVotes collectVotes(logging::Logger &logger, string& read, AlignmentInfo& aln) {
+        ReadVotes votes;
+        auto contig_it = contigs.find(aln.contig_id);
+        if (contig_it == contigs.end())
+            return votes;
         Sequence uncompressed_read_seq (read);
         size_t rlen = read.length();
         vector<size_t> compressed_read_coords;
@@ -551,19 +585,20 @@ struct AssemblyInfo {
             compressed_read = compressRead(uncompressed_read_seq.str(), compressed_read_coords);
         }
         logger.debug() << aln.read_id << " "<<  aln.alignment_start << " " << aln.alignment_end <<std::endl;
-        ContigInfo& current_contig = contigs[aln.contig_id];
+        const ContigInfo& current_contig = contig_it->second;
 //        compressed_read.erase(std::unique(compressed_read.begin(), compressed_read.end()), compressed_read.end());
         string contig_seq = current_contig.sequence.substr(aln.alignment_start , aln.alignment_end - aln.alignment_start);
         if (compressed_read.length() <= aln.read_start) {
             logger.trace() << "Read " << aln.read_id << " alignment outside the read bounds" << std::endl;
-            return;
+            return votes;
         }
         string read_seq = compressed_read.substr(aln.read_start, aln.read_end - aln.read_start);
         auto cigars = getFastAln(logger, aln, contig_seq.c_str(), read_seq.c_str());
         if (matchedLength(cigars) < 50) {
             logger.debug()<< "Read " << aln.read_id << " not aligned " <<std::endl;
-            return;
+            return votes;
         }
+        votes.contig = &contig_it->second;
         int cur_ind = 0;
         std:vector<size_t> quantities;
         quantities.resize(compressed_read.length());
@@ -602,24 +637,19 @@ struct AssemblyInfo {
                 if (complex_regions_iter !=  current_contig.complex_regions.end()) {
                     cur_complex_coord = complex_regions_iter->first;
                 }
-//TODO possibly move critical here;
-#pragma omp critical
+                std::vector<uint16_t> *block = nullptr;
+                if (MATCH_EPS + MATCH_EPS < (*it).length) {
+                    votes.blocks.emplace_back(cont_coords + aln.alignment_start + MATCH_EPS, std::vector<uint16_t>());
+                    block = &votes.blocks.back().second;
+                    block->reserve((*it).length - 2 * MATCH_EPS);
+                }
                 for (size_t i = MATCH_EPS; i + MATCH_EPS< (*it).length; i++) {
                     size_t coord = cont_coords + aln.alignment_start + i;
-
-
-//                    logger.info() << current_contig.sequence[coord]<< compressed_read[read_coords + i] <<std::endl;
-                    if (current_contig.sequence[coord] == nucl(compressed_read[read_coords + i]) && current_contig.quantity[coord] != 255 && current_contig.sum[coord] < 60000) {
-                        {
-                            current_contig.quantity[coord]++;
-                            current_contig.sum[coord] += quantities[read_coords + i];
-                            if (current_contig.amounts[coord][0] < ContigInfo::VOTES_STORED)
-//#pragma omp critical
-                                current_contig.amounts[coord][++current_contig.amounts[coord][0]] = quantities[
-                                        read_coords + i];
-                        }
+                    if (current_contig.sequence[coord] == nucl(compressed_read[read_coords + i])) {
+                        block->push_back(uint16_t(quantities[read_coords + i]));
                         matches ++;
                     } else {
+                        block->push_back(NO_VOTE);
                         mismatches ++;
                     }
 //Only complete traversion of complex regions taken in account;
@@ -636,8 +666,7 @@ struct AssemblyInfo {
                             cur_complex_coord = complex_regions_iter->first;
                     }
                     if (coord == complex_fragment_finish) {
-//#pragma omp critical
-                        current_contig.complex_strings[complex_id].push_back(uncompressCoords(complex_start, read_coords + i, uncompressed_read_seq.str(), compressed_read_coords));
+                        votes.complex.emplace_back(complex_id, uncompressCoords(complex_start, read_coords + i, uncompressed_read_seq.str(), compressed_read_coords));
                         complex_fragment_finish = -1;
                     } else if (coord > complex_fragment_finish) {
                         logger.debug() << "Read " << aln.read_id << " missed fragment finish " << complex_fragment_finish <<std::endl;
@@ -650,19 +679,47 @@ struct AssemblyInfo {
         }
         if (matches < mismatches * 3)
             logger.debug()<< "Too many mismatches in a read " << aln.read_id << " matches/MM: " << matches << "/" << mismatches <<std::endl;
+        return votes;
+    }
+
+    static void applyVotes(ReadVotes &votes) {
+        if (votes.contig == nullptr)
+            return;
+        ContigInfo &contig = *votes.contig;
+        for (const auto &[first, block] : votes.blocks)
+            for (size_t i = 0; i < block.size(); i++) {
+                const size_t coord = first + i;
+                if (block[i] == NO_VOTE || contig.quantity[coord] == 255 || contig.sum[coord] >= 60000)
+                    continue;
+                contig.quantity[coord]++;
+                contig.sum[coord] += block[i];
+                if (contig.amounts[coord][0] < ContigInfo::VOTES_STORED)
+                    contig.amounts[coord][++contig.amounts[coord][0]] = block[i];
+            }
+        for (auto &[complex_id, s] : votes.complex)
+            contig.complex_strings[complex_id].push_back(std::move(s));
     }
 
 //    The thread count is explicit: it runs from the task of a single-threaded ReadLoader, which sets the default to 1.
+//    Reads are taken in chunks: the chunk's votes are collected in parallel and then applied in read order.
     void processBatch(logging::Logger &logger, size_t threads, vector<string>& batch, vector<AlignmentInfo>& alignments){
-        size_t len = batch.size();
-#pragma omp parallel for default(none) shared(logger, len, batch, alignments) num_threads(threads)
-        for (size_t i = 0; i < len; i++) {
-            processReadPair(logger, batch[i], alignments[i]);
+        const size_t chunk = 64 * std::max<size_t>(threads, 1);
+        std::vector<ReadVotes> votes;
+        for (size_t from = 0; from < batch.size(); from += chunk) {
+            const size_t to = std::min(batch.size(), from + chunk);
+            votes.assign(to - from, ReadVotes());
+#pragma omp parallel for schedule(dynamic, 1) num_threads(threads)
+            for (size_t i = from; i < to; i++)
+                votes[i - from] = collectVotes(logger, batch[i], alignments[i]);
+            for (ReadVotes &read_votes : votes)
+                applyVotes(read_votes);
         }
     }
 
     vector<Contig> process(logging::Logger &logger, size_t threads, const io::Library &lib,
-                           const std::experimental::filesystem::path &alignmens_file) {
+                           const std::experimental::filesystem::path &alignmens_file,
+                           const std::unordered_map<std::string, std::vector<CompressedCut>> &cuts,
+                           std::unordered_map<std::string, std::vector<size_t>> &uncompressed_cuts) {
         std::ifstream compressed_reads;
         std::ofstream corrected_contigs;
         compressed_reads.open(alignmens_file);
@@ -720,9 +777,15 @@ struct AssemblyInfo {
         logger.trace() << "Processed final batch of " << align_batch.size() << " compressed reads " <<std::endl;
         vector<Contig> res;
         logger.info() << "Uncompressing homopolymers in contigs" <<std::endl;
+        const std::vector<CompressedCut> no_cuts;
         for (auto& contig: contigs){
             logger.trace() << "Generating consensus for contig " << contig.first <<std::endl;
-            res.emplace_back(Sequence(contig.second.GenerateConsensus(logger)), contig.first);
+            auto it = cuts.find(contig.first);
+            std::vector<size_t> contig_cuts;
+            res.emplace_back(Sequence(contig.second.GenerateConsensus(logger, it == cuts.end() ? no_cuts : it->second,
+                                                                      contig_cuts)), contig.first);
+            if (it != cuts.end())
+                uncompressed_cuts[contig.first] = std::move(contig_cuts);
         }
         size_t total_zero_covered = 0;
         for (auto & contig: contigs) {
@@ -738,8 +801,16 @@ std::vector<Contig> Polish(logging::Logger &logger, size_t threads,
                                            const std::vector<Contig> &contigs,
                                            const std::experimental::filesystem::path &alignments,
                                            const io::Library &reads, size_t dicompress) {
+    std::unordered_map<std::string, std::vector<size_t>> uncompressed_cuts;
+    return Polish(logger, threads, contigs, alignments, reads, dicompress, {}, uncompressed_cuts);
+}
+
+std::vector<Contig> Polish(logging::Logger &logger, size_t threads, const std::vector<Contig> &contigs,
+                           const std::experimental::filesystem::path &alignments, const io::Library &reads,
+                           size_t dicompress, const std::unordered_map<std::string, std::vector<CompressedCut>> &cuts,
+                           std::unordered_map<std::string, std::vector<size_t>> &uncompressed_cuts) {
     omp_set_num_threads(threads);
     AssemblyInfo assemblyInfo(logger, contigs, dicompress);
-    return std::move(assemblyInfo.process(logger, threads, reads, alignments));
+    return assemblyInfo.process(logger, threads, reads, alignments, cuts, uncompressed_cuts);
 }
 

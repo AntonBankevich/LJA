@@ -50,6 +50,25 @@ void AlignedReadStorageMaintenance::fireResolveVertex(Vertex &core, const Vertex
     }
 }
 
+void AlignedReadStorageMaintenance::fireCutVertex(const VertexCut &cut) {
+    VERIFY_MSG(!storage->inReadCorrection(), "The graph can not change while read corrections are pending");
+    Vertex &old_vertex = cut.oldVertex();
+    Vertex &new_vertex = cut.newVertex();
+    auto move = [&](std::vector<AlignedReadDirection> &from, std::vector<AlignedReadDirection> &to) {
+        for (AlignedReadDirection &dir : from) {
+            AlignedRead &read = dir.getRead();
+            read.lock();
+            VERIFY(dir.getStart() == old_vertex);
+            dir.replaceStartVertex(new_vertex, cut.startCut());
+            read.unlock();
+            to.emplace_back(dir);
+        }
+        from.clear();
+    };
+    move(storage->getOutgoingReadsLockFree(old_vertex), storage->getOutgoingReadsLockFree(new_vertex));
+    move(storage->getSubstringReadsLockFree(old_vertex.getId()), storage->getSubstringReadsLockFree(new_vertex.getId()));
+}
+
 void AlignedReadStorageMaintenance::fireEdgeToSupreVertex(Vertex &v, Edge &e) {
     VERIFY_MSG(!storage->inReadCorrection(), "The graph can not change while read corrections are pending");
     Edge &inc = v.incFront();
@@ -229,8 +248,20 @@ AlignedReadStorageMaintenance::AlignedReadStorageMaintenance(AssemblyGraph &grap
     {
         auto starts_lt = storage.starts.lock_table();
         auto vertices_lt = storage.reads_inside_vertices.lock_table();
+        auto legacy_lt = storage.legacy_reads.lock_table();
         for(AlignedRead &read: storage) {
-            if(!read.getPath().empty()) {
+            if(read.getPath().isLegacy()) {
+//                Filed as fireDeleteVertex files them: under the deleted vertex (forward) and its rc (backward).
+                const GraphPath &path = read.getPath();
+                for (AlignedReadDirection dir : {read.forward(), read.backward()}) {
+                    ConstVertexId key = dir.isRC() ? path.RC().getStartId() : path.getStartId();
+                    auto it = legacy_lt.find(key);
+                    if (it == legacy_lt.end())
+                        legacy_lt.insert(key, std::make_unique<std::vector<AlignedReadDirection>>(1, dir));
+                    else
+                        it->second->emplace_back(dir);
+                }
+            } else if(!read.getPath().empty()) {
                 starts_lt.at(read.getPath().getStart().getId())->emplace_back(read.forward());
                 starts_lt.at(read.getPath().getFinish().rc().getId())->emplace_back(read.backward());
             } else if(read.valid()) {
@@ -361,12 +392,15 @@ void AlignedReadStorageMaintenance::fireMergeTipsToEdge(Edge &new_edge, Edge &le
     }
 }
 
-void AlignedReadStorageMaintenance::fireResetEdgeCodes(logging::Logger &logger, size_t threads, AssemblyGraph & graph) {
+void AlignedReadStorageMaintenance::fireResetEdgeCodes(logging::Logger &logger, size_t threads, AssemblyGraph & graph,
+                                                       const EdgeCodeFunction &new_code) {
     VERIFY_MSG(!storage->inReadCorrection(), "The graph can not change while read corrections are pending");
-#pragma omp parallel for default(none) schedule(dynamic, 100)
+    storage->fireBeforeReadCodesReset(logger, threads, new_code);
+    omp_set_num_threads(threads);
+#pragma omp parallel for default(none) shared(new_code) schedule(dynamic, 100)
     for(size_t i = 0; i < storage->size(); i++) {
         AlignedRead &read = (*storage)[i];
-        read.resetEdgeCodes();
+        read.resetEdgeCodes(new_code);
     }
 }
 

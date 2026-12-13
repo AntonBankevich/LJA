@@ -89,6 +89,11 @@ namespace dbg {
             }
         }
 
+//        Reads on a graph that is no longer a DBG (a loaded supregraph state): no edge coverage tracking.
+        DBGAlignedReadStorage(logging::Logger &logger, size_t threads, ag::AssemblyGraph &graph,
+                              std::vector<ag::AlignedRead> read_list) :
+                ag::AlignedReadStorage(logger, threads, graph, std::move(read_list)) {}
+
 //        The trackers move with the storage: the source no longer owns them, and they are pointed at the new storage.
         DBGAlignedReadStorage(DBGAlignedReadStorage &&other) noexcept;
         DBGAlignedReadStorage& operator=(DBGAlignedReadStorage&&) = delete;

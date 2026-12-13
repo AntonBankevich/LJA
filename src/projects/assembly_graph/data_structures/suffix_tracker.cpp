@@ -1,4 +1,5 @@
 #include "suffix_tracker.hpp"
+#include <algorithm>
 using namespace ag;
 
 size_t SuffixRecord::getNumberOfPaths() const {
@@ -15,19 +16,30 @@ size_t SuffixRecord::countStartsWith(const GraphPath &path) const {
 }
 
 bool SuffixRecord::empty() const {
-    if(paths.empty())
-        return true;
-    for(const auto &path: paths) {
-        if(path.second > 0)
-            return false;
-    }
-    return true;
+    return paths.empty() && (building == nullptr || building->empty());
+}
+
+void SuffixRecord::startBuilding() {
+    VERIFY(building == nullptr);
+    building = std::make_unique<BuildStorage>();
+    for (auto &p : paths)
+        (*building)[std::move(p.first)] += p.second;
+    paths.clear();
+}
+
+void SuffixRecord::finishBuilding() {
+    VERIFY(building != nullptr);
+    paths.clear();
+    paths.reserve(building->size());
+    for (auto &p : *building)
+        paths.emplace_back(p.first, p.second);
+    building.reset();
 }
 
 size_t SuffixRecord::countStartsWith(const Sequence &seq) const {
 //        lock();
     int cnt = 0;
-    for (const std::pair<Sequence, int> &rec: paths) {
+    for (const auto &rec: paths) {
         if (rec.first.startsWith(seq)) {
             cnt += rec.second;
         }
@@ -45,27 +57,22 @@ std::string SuffixRecord::str() const {
     return ss.str();
 }
 
-void SuffixRecord::updateZero(size_t old_val, size_t new_val) {
-    if(new_val == 0)
-        zero_cnt++;
-    if(old_val == 0)
-        zero_cnt--;
-}
-
-void SuffixRecord::removeZero() {
-    std::vector<std::pair<Sequence, int>> new_paths;
-    for (std::pair<Sequence, int> &rec: this->paths) {
-        if (rec.second != 0) {
-            new_paths.emplace_back(std::move(rec.first), rec.second);
-        }
-    }
-    std::swap(this->paths, new_paths);
-    this->zero_cnt = 0;
-}
-
 void SuffixRecord::lockFreeChangePathCnt(const Sequence &seq, int diff) {
     if (seq.empty() || diff == 0)
         return;
+    if (building != nullptr) {
+        auto it = building->find(seq);
+        if (it == building->end()) {
+            VERIFY_MSG(diff > 0, "Attempting to remove path that is not present in the record.");
+            building->emplace(seq, diff);
+            return;
+        }
+        VERIFY_MSG(it->second + diff >= 0, "Attempting to remove path that is not present in the record.");
+        it->second += diff;
+        if (it->second == 0)
+            building->erase(it);
+        return;
+    }
     if (diff > 0) {
         addPath(seq, diff);
         return;
@@ -75,11 +82,11 @@ void SuffixRecord::lockFreeChangePathCnt(const Sequence &seq, int diff) {
     VERIFY_MSG(it != paths.end() && it->second + diff >= 0,
                "Attempting to remove path that is not present in the record.");
     it->second += diff;
-    updateZero(it->second - diff, it->second);
-//    Entries dropping to zero are kept for a while (addPath revives one if the same suffix comes back); clean up once
-//    they make up a third of the record.
-    if (zero_cnt > paths.size() / 3) {
-        removeZero();
+//    Order does not matter: the last entry takes the erased one's place.
+    if (it->second == 0) {
+        if (it + 1 != paths.end())
+            *it = std::move(paths.back());
+        paths.pop_back();
     }
 }
 
@@ -92,9 +99,8 @@ void SuffixRecord::changePathCnt(const Sequence &seq, int diff) {
 void SuffixRecord::addPath(const Sequence &seq, int diff) {
     VERIFY(diff > 0);
     VERIFY(!seq.empty());
-    for (auto & path : paths) {
-        if(seq == path.first) {
-            updateZero(path.second, 1);
+    for (auto &path : paths) {
+        if (seq == path.first) {
             path.second += diff;
             return;
         }
@@ -103,26 +109,13 @@ void SuffixRecord::addPath(const Sequence &seq, int diff) {
 }
 
 void SuffixRecord::directAddPath(const Sequence &seq, size_t cnt) {
-    if (!seq.empty()) {
-        paths.emplace_back(seq, cnt);
+    if (!seq.empty() && cnt > 0) {
+        paths.emplace_back(seq, int(cnt));
     }
 }
 
 void SuffixRecord::clear() {
     paths.clear();
-}
-
-void SuffixRecord::resetCodes(Vertex &start) {
-    std::vector<std::pair<Sequence, int>> old = std::move(paths);
-    paths.clear();
-    zero_cnt = 0;
-    for(const std::pair<Sequence, int> &rec : old) {
-        if(rec.second == 0)
-            continue;
-        GraphPath path(start, rec.first);
-        path.resetEdgeCodes();
-        changePathCnt(Sequence(path.getFSplits()), rec.second);
-    }
 }
 
 std::function<std::string(const Edge & )> SuffixTracker::labeler() const {
@@ -185,15 +178,102 @@ void SuffixTracker::processPath(PathPosition left, PathPosition right, NuclDeck:
     }
 }
 
-void SuffixTracker::fillFromStorage(logging::Logger &logger, size_t threads) {
-    logger.info() << "Collecting and storing read suffixes" << std::endl;
+//    The same walk as processPath(left, right, cut, diff), over the edges of one direction of a path, with the codes
+//    new_code gives instead of the edges' current ones, and the cut at the end of the path (where the read's suffix ends
+//    are put when its path is reset).
+void SuffixTracker::processNewCodes(const std::vector<Edge *> &edges, const EdgeCodeFunction &new_code) {
+    std::vector<Sequence> codes;
+    codes.reserve(edges.size());
+    std::vector<size_t> pos(edges.size() + 1, 0);
+    for (size_t i = 0; i < edges.size(); i++) {
+        codes.push_back(new_code(*edges[i]));
+        pos[i + 1] = pos[i] + codes.back().size();
+    }
+    size_t right = edges.size();
+    while (right > 0 && codes[right - 1].empty())
+        right--;
+    if (right == 0)
+        return;
+    NuclDeck deck;
+    for (size_t i = 0; i < right; i++)
+        deck.push_back(codes[i]);
+    const Sequence read_seq(deck.begin(), deck.end());
+    size_t from = 0;
+    size_t to = 1;
+    size_t clen = edges[0]->truncSize();
+    while (from != right) {
+        Edge &edge = *edges[from];
+        clen -= edge.truncSize();
+        ++from;
+        SuffixRecord *erec = findRecord(edge);
+        const size_t need = erec == nullptr ? 0 : erec->getMaxSuffixLength();
+        while (to < right && (clen < need || (erec == nullptr && to == from) || (to != from && codes[to - 1].empty()))) {
+            clen += edges[to]->truncSize();
+            to++;
+        }
+        VERIFY(to == from || !codes[to - 1].empty());
+        const size_t begin = pos[from];
+        const size_t end = pos[to];
+        if (erec != nullptr && clen >= min_len && end > begin)
+            erec->changePathCnt(read_seq.Subseq(begin, end), 1);
+    }
+}
+
+void SuffixTracker::processNewCodes(const GraphPath &path, const EdgeCodeFunction &new_code) {
+    if (!path.valid() || path.isLegacy())
+        return;
+    std::vector<Edge *> forward;
+    for (Edge &edge : path.edges())
+        forward.push_back(&edge);
+    std::vector<Edge *> backward;
+    backward.reserve(forward.size());
+    for (auto it = forward.rbegin(); it != forward.rend(); ++it)
+        backward.push_back(&(*it)->rc());
+    processNewCodes(forward, new_code);
+    processNewCodes(backward, new_code);
+}
+
+std::vector<SuffixRecord *> SuffixTracker::allRecords() {
+    std::vector<SuffixRecord *> records;
+    auto lt = edge_data.lock_table();
+    for (auto &p : lt)
+        records.push_back(p.second.get());
+    return records;
+}
+
+void SuffixTracker::build(size_t threads, const std::function<void(const AlignedRead &)> &add) {
+    std::vector<SuffixRecord *> records = allRecords();
     omp_set_num_threads(threads);
-#pragma omp parallel for default(none) shared(storage) schedule(dynamic, 100)
+#pragma omp parallel for default(none) shared(records) schedule(dynamic, 1000)
+    for (size_t i = 0; i < records.size(); i++)
+        records[i]->startBuilding();
+#pragma omp parallel for default(none) shared(storage, add) schedule(dynamic, 100)
     for (size_t i = 0; i < storage->size(); i++) {
         if(!(*storage)[i].getPath().empty())
-            fireAddRead((*storage)[i]);
+            add((*storage)[i]);
     }
+#pragma omp parallel for default(none) shared(records) schedule(dynamic, 1000)
+    for (size_t i = 0; i < records.size(); i++)
+        records[i]->finishBuilding();
+}
+
+void SuffixTracker::fillFromStorage(logging::Logger &logger, size_t threads) {
+    logger.info() << "Collecting and storing read suffixes" << std::endl;
+    build(threads, [this](const AlignedRead &read) {fireAddRead(read);});
     logger.info() << "Finished collecting and storing read suffixes" << std::endl;
+}
+
+void SuffixTracker::fireBeforeReadCodesReset(logging::Logger &logger, size_t threads, const EdgeCodeFunction &new_code) {
+    logger.info() << "Refilling read suffixes in the reset codes" << std::endl;
+    std::vector<SuffixRecord *> records = allRecords();
+    omp_set_num_threads(threads);
+#pragma omp parallel for default(none) shared(records) schedule(dynamic, 1000)
+    for (size_t i = 0; i < records.size(); i++) {
+        records[i]->clear();
+        records[i]->max_suffix_len = max_len;
+    }
+    build(threads, [this, &new_code](const AlignedRead &read) {processNewCodes(read.getPath(), new_code);});
+    logger.info() << "Finished refilling read suffixes" << std::endl;
 }
 
 //    Legacy paths (subreads of deleted vertices) are empty, so they hold no suffixes; their vertex is gone, so they must
@@ -239,12 +319,11 @@ void SuffixTracker::transferRecord(const Edge &from, Edge &to, bool copy, const 
     std::unique_ptr<SuffixRecord> rec = std::make_unique<SuffixRecord>(to, max_len);
     if (cut.empty()) {
         rec->paths = copy ? src.paths : std::move(src.paths);
-        rec->zero_cnt = src.zero_cnt;
     } else {
 //        Only the first letter is compared: the paths are continuations of reads in the graph, and those starting with
-//        cut's first letter take the edge that cut spells.
-        for (const std::pair<Sequence, int> &p : src)
-            if (p.second > 0 && p.first.size() > cut.size() && p.first[0] == cut[0])
+//        cut's first letter take the edge that cut spells. They all spell cut fully, so they stay distinct after it.
+        for (const auto &p : src)
+            if (p.first.size() > cut.size() && p.first[0] == cut[0])
                 rec->directAddPath(p.first.Subseq(cut.size()), p.second);
     }
     edge_data.insert_or_assign(to.getId(), std::move(rec));
@@ -258,6 +337,14 @@ void SuffixTracker::moveRecord(const Edge &from, Edge &to, const Edge *through) 
 void SuffixTracker::copyRecord(const Edge &from, Edge &to, const Edge *through) {
     transferRecord(from, to, true, through == nullptr ? Sequence() : through->getCode(),
                    through == nullptr ? 0 : through->truncSize());
+}
+
+//    Each strand's call moves the records of the edges leaving its old vertex and of their rc.
+void SuffixTracker::fireCutVertex(const VertexCut &cut) {
+    for (Edge &out : cut.oldVertex())
+        for (Edge *e : {&out, &out.rc()})
+            if (hasSuffixRecord(*e))
+                moveRecord(*e, cut.replacement(*e));
 }
 
 //    The new edge takes over from the path's last edge, after which reads continue the same way.
@@ -300,15 +387,6 @@ void SuffixTracker::fireSplitEdge(Edge &edge, const RAGraphPath &split) {
     moveRecord(edge, split.backEdge());
 }
 
-void SuffixTracker::fireResetEdgeCodes(logging::Logger &logger, size_t threads, AssemblyGraph &graph) {
-    std::function<void(size_t, Edge &)> task = [this](size_t, Edge &e) {
-        SuffixRecord *rec = findRecord(e);
-        if (rec != nullptr)
-            rec->resetCodes(e.getFinish());
-    };
-    processObjects(graph.edges().begin(), graph.edges().end(), logger, threads, task);
-}
-
 bool SuffixTracker::fireCheckConsistency(std::ostream &os) {
 //        Single-threaded only; lock_table() is just libcuckoo's only full-table iteration API.
     bool ok = true;
@@ -318,8 +396,7 @@ bool SuffixTracker::fireCheckConsistency(std::ostream &os) {
         auto lt = edge_data.lock_table();
         for (auto &p : lt) {
             SuffixRecord &rec = *p.second;
-            rec.removeZero();
-            if(rec.begin() != rec.end()) {
+            if(!rec.empty()) {
                 os << "SuffixTracker: record of edge " << p.first << " keeps suffixes not given by the stored reads:\n"
                    << rec.str();
                 ok = false;

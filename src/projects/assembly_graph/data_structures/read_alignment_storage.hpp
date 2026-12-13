@@ -178,7 +178,8 @@ namespace ag {
 
         void Save(const std::experimental::filesystem::path &path);
         void Save(std::ostream &os) const;
-//        TODO: the graph + read set save/load mechanism does not preserve sample segments (Vertex::coverage_info).
+//        Legacy paths are saved and loaded too (see operator<<(GraphPath)). Sample segments are not in this file: see
+//        SampleSegmentTracker::save/load, which must run before Load since reads are normalized against them.
         static AlignedReadStorage Load(logging::Logger &logger, size_t threads, const std::experimental::filesystem::path &path,
                                        AssemblyGraph &graph);
         static AlignedReadStorage Load(logging::Logger &logger, size_t threads, std::istream &is, AssemblyGraph &graph);
@@ -203,6 +204,9 @@ namespace ag {
 
 //        Reads starting at, and subreads of, the removed vertices move to the dominant vertex.
         void fireReplacePath(const PathReplacement &replacement) override;
+//        Reads starting at (and subreads of) the old vertex start at the new one, their left cut reduced by the start
+//        cut; the other strand's call does the same for the reads ending there. Codes are unchanged.
+        void fireCutVertex(const VertexCut &cut) override;
 //        TODO: implement properly
         void fireMergeLoop(const GraphPath &path, Vertex &new_vertex) override;
 //        Relies on merged edge codes being exact concatenations (see EdgeCodeListener): a read whose path
@@ -220,7 +224,10 @@ namespace ag {
 //        (storage->getOutgoingReads(edge)); a pass-through read that violated the contract would be left
 //        with stale path codes and crash later in Vertex::getOutgoingByIterator, not here.
         void fireSplitEdge(Edge &edge, const RAGraphPath &split) override;
-        void fireResetEdgeCodes(logging::Logger &logger, size_t threads, AssemblyGraph &graph) override;
+//        Tells the storage's listeners (AlignedReadStorageListener::fireBeforeReadCodesReset), then rewrites every read's
+//        path in the new codes.
+        void fireResetEdgeCodes(logging::Logger &logger, size_t threads, AssemblyGraph &graph,
+                                const EdgeCodeFunction &new_code) override;
         void fireEdgeToSupreVertex(Vertex &v, Edge &e) override;
 
         void fireAddRead(const AlignedRead &read) override;

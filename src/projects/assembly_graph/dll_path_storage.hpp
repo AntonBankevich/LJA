@@ -139,6 +139,12 @@ namespace ag {
 //        other threads edit the edge lists and records of the rest, e.g. of the far ends of edges around its ends.
         void logChange(Contig &contig, const std::unordered_set<VertexId> &touched, const std::string &source,
                        const std::unordered_set<VertexId> *owned = nullptr);
+//        The printing part of logChange, for positions of contig's path collected by the caller, which holds the
+//        contig's path lock. fireDeleteEdge collects the neighbours of the deleted fragments itself: it runs in parallel
+//        merges and has no owned vertices, while the ends of the deleted edge may be outer junctions whose other edges
+//        and records other threads change.
+        void logPositions(Contig &contig, DLLAlignmentPath &path, std::vector<DLLPathPosition> positions,
+                          const std::string &source);
 //        The vertices of the paths and their rcs, for logChange's owned.
         static std::unordered_set<VertexId> OwnedVertices(std::initializer_list<const RAGraphPath *> paths);
 
@@ -169,17 +175,32 @@ namespace ag {
         //TODO: change interface to avoid direct usage of dbg related AlignmentChain objects
         DLLAlignmentPath &addContig(Contig new_contig, std::vector<AlignmentChain<Contig, Edge>> &als);
         DLLAlignmentPath &getPath(const std::string &contig_name) {return alignments.at(contig_name);}
+//        Names of the tracked contigs without their rc copies ("-name"), sorted.
+        std::vector<std::string> forwardContigNames() const;
+//        The vertices contig's current path runs through, in path order without repeats: the vertex of every inner
+//        fragment and both ends of every edge segment. Not for parallel regions: other threads may change the path.
+        std::vector<VertexId> pathVertices(const std::string &contig_name);
+//        Writes every contig (forward copy, with its sequence) and the current paths of both its strands, fragment by
+//        fragment: contig segment, vertex or edge id, cuts. load restores them into an empty storage attached to the
+//        graph loaded with the same vertex and edge ids. Logging and drawing are not saved: start them again.
+        void save(const std::experimental::filesystem::path &file);
+        void load(const std::experimental::filesystem::path &file);
         void fireDeleteVertex(Vertex &v) override;
         void fireDeleteEdge(Edge &e) override;
         void fireEdgeToSupreVertex(Vertex &v, Edge &e) override;
 //        Dispatched by the shape of the new path: a single vertex (mergePath, flip) or one edge (extendVertex).
         void fireReplacePath(const PathReplacement &replacement) override;
+//        Fragments on the old vertex and on the edges entering and leaving it move to their replacements. A contig may run
+//        through the cut letters (unlike reads, contigs are not bound by the cut's contract): its fragment loses that part,
+//        or goes if nothing else is left of it.
+        void fireCutVertex(const VertexCut &cut) override;
         void fireMergeLoop(const ag::GraphPath &path, Vertex &new_vertex) {VERIFY(false);}
         void fireMergePathToEdge(const RAGraphPath &path, Edge &new_edge) override;
         void fireMergeTipsToEdge(Edge &new_edge, Edge &left, Edge &right,
                                  const AlignmentForm &left_al, const AlignmentForm &right_al) override;
         void fireSplitEdge(Edge &edge, const RAGraphPath &split) override;
-        void fireResetEdgeCodes(logging::Logger &logger, size_t threads, AssemblyGraph &graph) override {}
+        void fireResetEdgeCodes(logging::Logger &logger, size_t threads, AssemblyGraph &graph,
+                                const EdgeCodeFunction &new_code) override {}
         void fireResolveVertex(Vertex &core, const VertexResolutionResult &resolution) override;
 
 //        Names (contig ids, still RC-oriented e.g. "-name") of all contigs with a fragment

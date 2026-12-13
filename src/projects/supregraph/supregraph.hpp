@@ -81,6 +81,18 @@ namespace spg {
     std::vector<ag::VertexId> MergeUnbranchingPaths(logging::Logger &logger, size_t threads, Supregraph &graph,
                                                     const std::vector<ag::GraphPath> &paths);
     void MergeAllSPG(logging::Logger &logger, size_t threads, Supregraph &graph);
-//    Only removes outer vertices. It is iterative and removes unsupported vertices outer layer by outer layer.
+//    A vertex to cut at its hanging ends (AssemblyGraph::cutHangingVertex): which sides hang.
+    struct HangingCutTask {
+        ag::VertexId vertex;
+        bool start;
+        bool end;
+        bool operator<(const HangingCutTask &other) const {return vertex < other.vertex;}
+    };
+//    The hanging vertices of resolution results (VertexResolutionResult::hangingVertices), one task per rc pair on its
+//    canonical vertex, with the sides of both strands combined (an end of v hanging is a start of v.rc() hanging), in
+//    increasing id order. Marked vertices are skipped.
+    std::vector<HangingCutTask> CollectHangingCuts(const std::vector<std::pair<ag::VertexId, bool>> &hanging);
+//    Removes vertices without raw support and isolated vertices without coverage info, then merges unbranching paths.
+//    Logs and returns the number of removed vertices.
     size_t SimpleRemoveUncovered(logging::Logger &logger, size_t threads, Supregraph &spg);
 }

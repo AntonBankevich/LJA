@@ -1,5 +1,7 @@
 #include "unique_vertex_storage.hpp"
 #include "assembly_graph/assembly_graph.hpp"
+#include "common/id_index.hpp"
+#include <fstream>
 
 ag::VertexId spg::UniqueVertexStorage::nextOutAfterDelete(Vertex &cur, Vertex &deleted_core) {
     VertexId res;
@@ -88,5 +90,24 @@ spg::UniqueVertexStorage::UniqueVertexStorage(ag::AssemblyGraph &spg, const std:
 
 spg::UniqueVertexStorage::UniqueVertexStorage(ag::AssemblyGraph &spg, size_t unique_threshold): SPGListener(spg, "UniqueVertexStorage"), unique_threshold(unique_threshold) {
     for (Vertex &vertex : spg.vertices()) {fireAddVertex(vertex);}
+}
+
+spg::UniqueVertexStorage::UniqueVertexStorage(ag::AssemblyGraph &spg, const std::experimental::filesystem::path &file,
+                                              size_t unique_threshold) :
+        SPGListener(spg, "UniqueVertexStorage"), unique_threshold(unique_threshold) {
+    IdIndex<Vertex> index(spg.vertices().begin(), spg.vertices().end());
+    std::ifstream is(file);
+    VERIFY_MSG(is.good(), "Can not open unique vertex file " + file.string());
+    Vertex::id_type id;
+    while (is >> id)
+        add(index.getById(id));
+    VERIFY_MSG(is.eof(), "Malformed unique vertex file " + file.string());
+}
+
+void spg::UniqueVertexStorage::save(const std::experimental::filesystem::path &file) {
+    std::ofstream os(file);
+    for (Vertex &vertex : getGraph().verticesUnique())
+        if (isUnique(vertex))
+            os << vertex.getInnerId() << "\n";
 }
 

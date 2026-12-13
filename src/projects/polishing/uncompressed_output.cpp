@@ -144,23 +144,15 @@ AlignmentForm UncompressOverlap(const Sequence &hpcOverlap, const Sequence &left
 }
 
 void DecompressingManager::ReduceAndUncompress(logging::Logger &logger, size_t threads,
-        const io::Library &corrected_reads, const std::experimental::filesystem::path &read_alignments,
-        const io::Library &reads) {
+        const io::Library &corrected_reads, const io::Library &reads) {
     size_t dicompress = CompressionParameters::global.max_dimer_size / 2;
     segs = ConstructReduction(graph(), min_overlap, max_repeat);
     std::function<Contig(Vertex &)> seg_to_contig = [this](Vertex &v) {
         return Contig(segs.at(v.getId()).fullSeq(), std::to_string(segs.at(v.getId()).contig().getInnerId()));
     };
     std::vector<Contig> compressed = oneline::map(graph().verticesUnique().begin(), graph().verticesUnique().end(), seg_to_contig);
-    std::experimental::filesystem::path alignments = read_alignments;
-    if (alignments.empty()) {
-        alignments = PrintAlignments(logger, threads, compressed, corrected_reads, min_overlap, dir).first;
-    } else {
-        for (Vertex &v : graph().vertices()) {
-            VERIFY(segs.at(v.getId()) == Segment<Vertex>(v));
-        }
-        logger.info() << "Using read alignments from " << alignments << std::endl;
-    }
+    std::experimental::filesystem::path alignments =
+            PrintAlignments(logger, threads, compressed, corrected_reads, min_overlap, dir).first;
     std::vector<Contig> uncompressed_contigs = Polish(logger, threads, compressed, alignments, reads, dicompress);
     IdIndex<Vertex> index(graph().vertices().begin(), graph().vertices().end());
     for(const Contig &contig : uncompressed_contigs) {
@@ -168,6 +160,94 @@ void DecompressingManager::ReduceAndUncompress(logging::Logger &logger, size_t t
         uncompressed[vid] = contig.getSeq();
         uncompressed[vid->rc().getId()] = !contig.getSeq();
     }
+}
+
+void DecompressingManager::PolishContigPaths(logging::Logger &logger, size_t threads,
+                                             const std::experimental::filesystem::path &read_paths,
+                                             const io::Library &reads, size_t max_absorbed) {
+    size_t dicompress = CompressionParameters::global.max_dimer_size / 2;
+    segs = ConstructReduction(graph(), min_overlap, max_repeat);
+    contig_paths = polishing::LayoutContigPaths(logger, graph(), max_absorbed);
+    std::vector<Contig> compressed;
+    std::unordered_map<std::string, std::vector<CompressedCut>> cuts;
+    std::unordered_map<std::string, size_t> contig_index;
+    for (size_t i = 0; i < contig_paths.size(); i++) {
+        const polishing::ContigPath &contig = contig_paths[i];
+        compressed.emplace_back(contig.seq(), contig.name);
+        contig_index[contig.name] = i;
+        std::vector<size_t> starts = contig.vertexStarts();
+        std::vector<CompressedCut> &contig_cuts = cuts[contig.name];
+        for (size_t j = 0; j < contig.vertices.size(); j++) {
+            contig_cuts.push_back({starts[j], false});
+            contig_cuts.push_back({starts[j] + contig.vertices[j]->size(), true});
+        }
+    }
+    std::experimental::filesystem::path alignments = dir / "path_alignments.txt";
+    polishing::PrintPathAlignments(logger, threads, graph(), contig_paths, read_paths, alignments);
+    std::unordered_map<std::string, std::vector<size_t>> uncompressed_cuts;
+    std::vector<Contig> polished = Polish(logger, threads, compressed, alignments, reads, dicompress, cuts,
+                                          uncompressed_cuts);
+    contig_seqs.assign(contig_paths.size(), Sequence());
+    for (const Contig &contig : polished)
+        contig_seqs[contig_index.at(contig.getInnerId())] = contig.getSeq();
+//    Every vertex takes its sequence from the first contig containing it in the order of names; contigs are named by
+//    their own vertex, which lies on no other contig.
+    std::vector<size_t> order(contig_paths.size());
+    std::iota(order.begin(), order.end(), size_t(0));
+    std::sort(order.begin(), order.end(), [this](size_t a, size_t b) {
+        return Parse<Vertex::id_type>(contig_paths[a].name) < Parse<Vertex::id_type>(contig_paths[b].name);
+    });
+    for (size_t i : order) {
+        const polishing::ContigPath &contig = contig_paths[i];
+        const std::vector<size_t> &contig_cuts = uncompressed_cuts.at(contig.name);
+        for (size_t j = 0; j < contig.vertices.size(); j++) {
+            Vertex &v = *contig.vertices[j];
+            if (uncompressed.find(v.getId()) != uncompressed.end())
+                continue;
+            VERIFY(contig_cuts[2 * j] <= contig_cuts[2 * j + 1] && contig_cuts[2 * j + 1] <= contig_seqs[i].size());
+            Sequence seq = contig_seqs[i].Subseq(contig_cuts[2 * j], contig_cuts[2 * j + 1]);
+            uncompressed[v.getId()] = seq;
+            uncompressed[v.rc().getId()] = !seq;
+        }
+    }
+    for (Vertex &v : graph().vertices())
+        VERIFY(uncompressed.find(v.getId()) != uncompressed.end());
+}
+
+std::vector<Contig> DecompressingManager::trimmedAssembly(const std::vector<AssemblyPiece> &pieces) const {
+//    The overlap a vertex shares with the branching vertex before it.
+    std::unordered_map<ConstVertexId, size_t> cut;
+    for (Vertex &vertex : graph().vertices()) {
+        if (vertex.outDeg() > 1 && segs.at(vertex.getId()).right == vertex.size())
+            for (Edge &edge : vertex)
+                cut[edge.getFinish().getId()] = overlap_alignment.at(edge.getId()).targetLength();
+    }
+    auto get_cut = [&cut](const Vertex &v) {
+        auto it = cut.find(v.getId());
+        return it == cut.end() ? size_t(0) : it->second;
+    };
+    std::vector<Contig> assembly;
+    for (const AssemblyPiece &piece : pieces) {
+        size_t left = get_cut(*piece.first);
+        size_t right = get_cut(piece.last->rc());
+        bool short_core = piece.first == piece.last && piece.first->isCore() &&
+                          segs.at(piece.first->getId()).size() == min_overlap;
+        if (piece.seq.size() > left + right + 5000 && !short_core)
+            assembly.emplace_back(piece.seq.Subseq(left, piece.seq.size() - right), piece.name);
+    }
+    std::stable_sort(assembly.begin(), assembly.end(), [](const Contig &c1, const Contig &c2) {
+        return c1.fullSize() > c2.fullSize();
+    });
+    return assembly;
+}
+
+std::vector<Contig> DecompressingManager::contigAssembly() const {
+    std::vector<AssemblyPiece> pieces;
+    for (size_t i = 0; i < contig_paths.size(); i++) {
+        const polishing::ContigPath &contig = contig_paths[i];
+        pieces.push_back({contig_seqs[i], contig.name, &*contig.vertices.front(), &*contig.vertices.back()});
+    }
+    return trimmedAssembly(pieces);
 }
 
 void DecompressingManager::printReduction(std::experimental::filesystem::path path) const {
@@ -224,27 +304,11 @@ void DecompressingManager::printUncompressedGraph(logging::Logger &logger, size_
     os.close();
 }
 
-std::vector<Contig> DecompressingManager::printAssembly(logging::Logger &logger, size_t threads) {
-    std::vector<Contig> assembly;
-    std::unordered_map<VertexId, size_t> cut;
-    for (Vertex &vertex : graph().vertices()) {cut[vertex.getId()] = 0;}
-    for(Vertex &vertex : graph().vertices()) {
-        if (vertex.outDeg()> 1 && segs[vertex.getId()].right == vertex.size())
-            for (Edge &edge : vertex) {
-                cut[edge.getFinish().getId()] = overlap_alignment[edge.getId()].targetLength();
-            }
-    }
-    for(Vertex &vertex : graph().verticesUnique()) {
-        Sequence seq = uncompressed.at(vertex.getId());
-        size_t left = cut.at(vertex.getId());
-        size_t right = cut.at(vertex.rc().getId());
-        if (seq.size() > left + right + 5000 && !(vertex.isCore() && segs[vertex.getId()].size() == min_overlap)) {
-            assembly.emplace_back(seq.Subseq(left, seq.size() - right), itos(vertex.getInnerId()));
-
-        }
-    }
-    std::sort(assembly.begin(), assembly.end(), [](const Contig &c1, const Contig &c2)->bool{return c1.fullSize() > c2.fullSize();});
-    return std::move(assembly);
+std::vector<Contig> DecompressingManager::printAssembly() const {
+    std::vector<AssemblyPiece> pieces;
+    for (Vertex &vertex : graph().verticesUnique())
+        pieces.push_back({uncompressed.at(vertex.getId()), itos(vertex.getInnerId()), &vertex, &vertex});
+    return trimmedAssembly(pieces);
 }
 
 // void printUncompressedResults(logging::Logger &logger, size_t threads, multigraph::MultiGraph &graph,

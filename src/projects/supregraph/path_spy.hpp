@@ -62,6 +62,15 @@ namespace spg {
         std::vector<DirectEmbedding> getAllEmbeddings(VertexId v) const;
         std::vector<DirectEmbedding> getAllSubvertices(VertexId v) const;
 
+//        Saving with the supregraph state (see SaveSupregraphState). Live vertices need nothing: a tracker attached to
+//        the loaded graph records them and their prefix/suffix embeddings again. Of the deleted vertices only those
+//        among vertices are kept, each with its size, (debug) sequence and embeddings into the living vertices that
+//        contain it (getAllEmbeddings), so the history in between is collapsed. Vertices the tracker never saw or
+//        that are alive are skipped.
+        void save(const std::experimental::filesystem::path &file, const std::vector<VertexId> &vertices) const;
+//        Adds the deleted vertices of a saved file to a tracker attached to the loaded graph.
+        void load(const std::experimental::filesystem::path &file);
+
 //        Sequence parts (marked "debug") are checked only in debug mode.
 //        1. Every vertex ever added has records; (debug) a live vertex's recorded sequence is its sequence.
 //        2. Every embedding (inner, outer, from, to) has from <= to; (debug) seq(inner) == seq(outer)[from, to).
@@ -80,18 +89,16 @@ namespace spg {
 //    real path corresponds to a compact path instead and is out of scope here.
     std::vector<ag::VertexId> readSubstringVertices(const ag::AlignedRead &read, const OldVertexTracker &tracker);
 
-//    Writes read alignments in the format polishing reads (that of PrintAlignments in polishing/perfect_alignment.hpp:
-//    "read_id read_from read_to contig_id contig_from contig_to" per line, half-open, reads in storage order) straight
-//    from the stored read paths instead of realigning reads. Contigs are the vertices: a canonical vertex is named by
-//    its id, a non-canonical one by its (negative) id with coordinates on its own sequence, i.e. on the reverse
-//    complement of the canonical contig. Read coordinates are on the read's path sequence (the corrected compressed
-//    read). A read spanning several vertices gets one record per vertex of its path. A read lying inside a single
-//    vertex V (possibly deleted) gets one record per living vertex containing V, found through tracker once per V.
-//    Records that reach neither a read end nor a contig end on some side go to the partial file.
-//    Returns {good alignments file, partial alignments file}.
-    std::pair<std::experimental::filesystem::path, std::experimental::filesystem::path>
-    PrintStorageAlignments(logging::Logger &logger, size_t threads, const ag::AlignedReadStorage &storage,
-                           const OldVertexTracker &tracker, const std::experimental::filesystem::path &dir);
+//    Writes the read paths for polishing (polishing/path_polishing.hpp reads them), one line per read in storage
+//    order. Vertices are named by their inner ids, i.e. GFA segment names with a minus for the reverse complement.
+//    A read whose path has edges: "read_id P left_cut right_cut v_0 t_1 v_1 ... t_n v_n", where t_i is the truncSize
+//    of the edge from v_{i-1} to v_i and the read is its path's label without left_cut and right_cut nucleotides.
+//    A read lying inside a single vertex V (possibly deleted): "read_id I u from to [u from to ...]", one triple per
+//    living vertex u containing V (found through tracker once per V), the read being [from, to) of u's sequence.
+//    Reads with invalid paths, or inside vertices tracker does not know, are not written. Returns path.
+    std::experimental::filesystem::path
+    PrintReadPaths(logging::Logger &logger, size_t threads, const ag::AlignedReadStorage &storage,
+                   const OldVertexTracker &tracker, const std::experimental::filesystem::path &path);
 }
 
 

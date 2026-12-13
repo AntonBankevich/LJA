@@ -1,6 +1,10 @@
 #include "path_spy.hpp"
 
+#include "common/id_index.hpp"
+#include <algorithm>
+#include <fstream>
 #include <map>
+#include <unordered_set>
 
 bool spg::OldVertexTracker::DirectEmbedding::operator<(const DirectEmbedding &other) const {
     return std::tie(inner_vertex, outer_vertex, from, to) <
@@ -240,6 +244,53 @@ std::vector<spg::OldVertexTracker::DirectEmbedding> spg::OldVertexTracker::getAl
     return result;
 }
 
+void spg::OldVertexTracker::save(const std::experimental::filesystem::path &file,
+                                 const std::vector<VertexId> &vertices) const {
+    std::ofstream os(file);
+    std::unordered_set<Vertex::id_type> saved;
+    for (VertexId vid : vertices) {
+        if (!checkExists(vid) || !saved.insert(vid.innerId()).second)
+            continue;
+        const EmbeddingRecord &sups = getRecord(direct_supervertices, vid);
+        const bool dead = std::any_of(sups.begin(), sups.end(),
+                                      [](const DirectEmbedding &de) {return de.inner_vertex == de.outer_vertex;});
+        if (!dead)
+            continue;
+        const std::vector<DirectEmbedding> embeddings = getAllEmbeddings(vid);
+        const Sequence seq = vertex_seq.find(ag::ConstVertexId(vid));
+        os << vid.innerId() << " " << getVertexSize(vid) << " " << (seq.empty() ? "-" : seq.str()) << " "
+           << embeddings.size() << "\n";
+        for (const DirectEmbedding &de : embeddings)
+            os << de.outer_vertex.innerId() << " " << de.from << " " << de.to << "\n";
+    }
+}
+
+void spg::OldVertexTracker::load(const std::experimental::filesystem::path &file) {
+    ag::AssemblyGraph &graph = getGraph();
+    IdIndex<Vertex> index(graph.vertices().begin(), graph.vertices().end());
+    std::ifstream is(file);
+    VERIFY_MSG(is.good(), "Can not open " + file.string());
+    Vertex::id_type id;
+    size_t size, n;
+    std::string seq;
+    while (is >> id >> size >> seq >> n) {
+        VERIFY_MSG(!index.containsId(id), "Saved deleted vertex " + itos(id) + " is alive in the loaded graph");
+        const VertexId vid(id, nullptr);
+        direct_supervertices.insert_or_assign(vid, std::make_unique<EmbeddingRecord>(1, DirectEmbedding(vid, vid, 0, size)));
+        direct_subvertices.insert_or_assign(vid, std::make_unique<EmbeddingRecord>());
+        vertex_seq.insert_or_assign(vid, debug && seq != "-" ? Sequence(seq) : Sequence());
+        for (size_t i = 0; i < n; i++) {
+            Vertex::id_type outer_id;
+            size_t from, to;
+            is >> outer_id >> from >> to;
+            VERIFY_MSG(index.containsId(outer_id), "Saved embedding into missing vertex " + itos(outer_id));
+            const DirectEmbedding embedding(vid, index.getById(outer_id).getId(), from, to);
+            append(direct_supervertices, vid, embedding);
+            append(direct_subvertices, embedding.outer_vertex, embedding);
+        }
+    }
+}
+
 std::vector<ag::VertexId> spg::readSubstringVertices(const ag::AlignedRead &read, const OldVertexTracker &tracker) {
     std::set<ag::VertexId> seen;
     if (!read.getPath().valid())
@@ -252,10 +303,10 @@ std::vector<ag::VertexId> spg::readSubstringVertices(const ag::AlignedRead &read
     return {seen.begin(), seen.end()};
 }
 
-std::pair<std::experimental::filesystem::path, std::experimental::filesystem::path>
-spg::PrintStorageAlignments(logging::Logger &logger, size_t threads, const ag::AlignedReadStorage &storage,
-                            const OldVertexTracker &tracker, const std::experimental::filesystem::path &dir) {
-    logger.info() << "Collecting read alignments from read paths" << std::endl;
+std::experimental::filesystem::path
+spg::PrintReadPaths(logging::Logger &logger, size_t threads, const ag::AlignedReadStorage &storage,
+                    const OldVertexTracker &tracker, const std::experimental::filesystem::path &path) {
+    logger.info() << "Collecting read paths for polishing" << std::endl;
     std::vector<ag::VertexId> single_vertices;
     std::unordered_map<ag::ConstVertexId, size_t> single_index;
     size_t unknown_reads = 0;
@@ -278,68 +329,39 @@ spg::PrintStorageAlignments(logging::Logger &logger, size_t threads, const ag::A
         containers[i] = tracker.getAllEmbeddings(single_vertices[i]);
     }
 
-    ensure_dir_existance(dir);
-    std::experimental::filesystem::path good_fname = dir / "good_alignments.txt";
-    std::experimental::filesystem::path bad_fname = dir / "partial_alignments.txt";
-    logger.info() << "Printing read alignments to " << good_fname << std::endl;
-    std::ofstream os(good_fname);
-    std::ofstream os_bad(bad_fname);
-    size_t good_cnt = 0;
-    size_t bad_cnt = 0;
-    auto print = [&](const std::string &read_id, size_t read_len, Vertex::id_type contig_id, size_t contig_len,
-                     size_t read_from, size_t read_to, size_t contig_from, size_t contig_to) {
-        if (read_from >= read_to)
-            return;
-        VERIFY(read_to - read_from == contig_to - contig_from);
-        VERIFY(read_to <= read_len && contig_to <= contig_len);
-        bool good = (read_from == 0 || contig_from == 0) && (read_to == read_len || contig_to == contig_len);
-        (good ? good_cnt : bad_cnt)++;
-        (good ? os : os_bad) << read_id << " " << read_from << " " << read_to << " " << contig_id << " "
-                             << contig_from << " " << contig_to << "\n";
-    };
+    logger.info() << "Printing read paths to " << path << std::endl;
+    std::ofstream os(path);
+    size_t path_cnt = 0;
+    size_t inner_cnt = 0;
     for (const ag::AlignedRead &read : storage) {
-        const ag::GraphPath &path = read.getPath();
-        if (!path.valid())
+        const ag::GraphPath &read_path = read.getPath();
+        if (!read_path.valid())
             continue;
-        if (path.empty()) {
-            auto it = single_index.find(path.getStartId());
-            if (it == single_index.end())
+        if (read_path.empty()) {
+            auto it = single_index.find(read_path.getStartId());
+            if (it == single_index.end() || containers[it->second].empty())
                 continue;
+            os << read.getId() << " I";
             for (const OldVertexTracker::DirectEmbedding &de : containers[it->second]) {
-                size_t vertex_size = de.to - de.from;
-                VERIFY(path.leftCut() + path.rightCut() <= vertex_size);
-                size_t read_len = vertex_size - path.leftCut() - path.rightCut();
-                print(read.getId(), read_len, de.outer_vertex.innerId(), de.outer_vertex->size(),
-                      0, read_len, de.from + path.leftCut(), de.to - path.rightCut());
+                VERIFY(read_path.leftCut() + read_path.rightCut() <= de.to - de.from);
+                os << " " << de.outer_vertex.innerId() << " " << de.from + read_path.leftCut() << " "
+                   << de.to - read_path.rightCut();
             }
+            os << "\n";
+            inner_cnt++;
             continue;
         }
-//        The read occupies [read_from, read_to) of its path's label; a vertex of the path ends where the label of the
-//        path up to it ends.
-        size_t read_len = path.len();
-        size_t read_from = path.leftCut();
-        size_t read_to = read_from + read_len;
-        auto print_vertex = [&](const Vertex &v, size_t end) {
-            VERIFY(end >= v.size());
-            size_t start = end - v.size();
-            size_t left = std::max(start, read_from);
-            size_t right = std::min(end, read_to);
-            if (left < right)
-                print(read.getId(), read_len, v.getInnerId(), v.size(),
-                      left - read_from, right - read_from, left - start, right - start);
-        };
-        size_t end = path.getStart().size();
-        print_vertex(path.getStart(), end);
-        for (Edge &edge : path.edges()) {
-            end += edge.truncSize();
-            print_vertex(edge.getFinish(), end);
-        }
+        os << read.getId() << " P " << read_path.leftCut() << " " << read_path.rightCut() << " "
+           << read_path.getStart().getInnerId();
+        for (Edge &edge : read_path.edges())
+            os << " " << edge.truncSize() << " " << edge.getFinish().getInnerId();
+        os << "\n";
+        path_cnt++;
     }
     os.close();
-    os_bad.close();
-    logger.info() << "Printed " << good_cnt << " alignments and " << bad_cnt << " partial alignments" << std::endl;
+    logger.info() << "Printed " << path_cnt << " read paths and " << inner_cnt << " reads inside vertices" << std::endl;
     if (unknown_reads > 0)
-        logger.info() << unknown_reads << " reads lie inside vertices unknown to the vertex tracker and got no alignments"
+        logger.info() << unknown_reads << " reads lie inside vertices unknown to the vertex tracker and were not printed"
                       << std::endl;
-    return {good_fname, bad_fname};
+    return path;
 }

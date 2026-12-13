@@ -195,6 +195,7 @@ ParallelMultiplexer::resolveCores(logging::Logger &logger, size_t threads, const
     ag::VertexBucket vertex_bucket = graph.takeVertexBucket(tasks.size(), MAX_RESOLUTION_IDS);
     logger.trace() << "Resolving " << tasks.size() << " cores in " << buckets.size() << " buckets" << std::endl;
     ParallelRecordCollector<VertexId> to_merge(threads);
+    ParallelRecordCollector<std::pair<VertexId, bool>> hanging(threads);
     for (const std::vector<size_t> &bucket : buckets) {
 #pragma omp parallel for schedule(dynamic, 10)
         for (size_t b = 0; b < bucket.size(); b++) {
@@ -214,10 +215,46 @@ ParallelMultiplexer::resolveCores(logging::Logger &logger, size_t threads, const
                 to_merge.add(it.first->getStart().getCanonical().getId());
                 to_merge.add(it.first->getFinish().getCanonical().getId());
             }
+            for (const auto &it : result.hangingVertices())
+                hanging.add(it);
         }
     }
     vertex_bucket.release(threads);
+    for (VertexId vid : cutHanging(logger, threads, hanging.collect()))
+        to_merge.add(vid);
     return to_merge.collectUnique();
+}
+
+std::vector<VertexId> ParallelMultiplexer::cutHanging(logging::Logger &logger, size_t threads,
+                                                      const std::vector<std::pair<VertexId, bool>> &hanging) {
+    const std::vector<HangingCutTask> tasks = CollectHangingCuts(hanging);
+    if (tasks.empty())
+        return {};
+    std::vector<std::pair<size_t, size_t>> cuts(tasks.size());
+    std::vector<std::vector<ConstVertexId>> touched(tasks.size());
+    omp_set_num_threads(threads);
+#pragma omp parallel for schedule(dynamic, 100)
+    for (size_t i = 0; i < tasks.size(); i++) {
+        Vertex &v = *tasks[i].vertex;
+        cuts[i] = rule.judgeCuts(reads, v, tasks[i].start, tasks[i].end);
+        touched[i] = ClosedNeighbourhood(v);
+    }
+    const std::vector<std::vector<size_t>> buckets = ag::IndependentTaskBuckets(logger, threads, touched);
+//    Each cut creates one vertex, through its own subbucket.
+    ag::VertexBucket vertex_bucket = graph.takeVertexBucket(tasks.size(), 1);
+    logger.trace() << "Cutting " << tasks.size() << " hanging vertices in " << buckets.size() << " buckets" << std::endl;
+    std::vector<VertexId> res(tasks.size());
+    for (const std::vector<size_t> &bucket : buckets) {
+#pragma omp parallel for schedule(dynamic, 10)
+        for (size_t b = 0; b < bucket.size(); b++) {
+            const size_t i = bucket[b];
+            Vertex &cut = graph.cutHangingVertexLockFree(*tasks[i].vertex, cuts[i].first, cuts[i].second,
+                                                         &vertex_bucket[i]);
+            res[i] = cut.getCanonical().getId();
+        }
+    }
+    vertex_bucket.release(threads);
+    return res;
 }
 
 size_t ParallelMultiplexer::multiplexRound(logging::Logger &logger, size_t threads, const std::vector<VertexId> &cores) {

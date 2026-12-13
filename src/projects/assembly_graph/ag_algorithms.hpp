@@ -23,8 +23,9 @@ namespace ag {
     IndependentTaskBuckets(logging::Logger &logger, size_t threads, const std::vector<std::vector<ConstVertexId>> &touched);
     void MergePathsToEdges(logging::Logger &logger, size_t threads, AssemblyGraph &graph, const std::vector<GraphPath> &paths);
     void MergeAllToEdges(logging::Logger &logger, size_t threads, AssemblyGraph &graph);
-//    GFA stores neither k nor sample segments (see the TODO at AlignedReadStorage::Load), so the graph gets the k given
-//    here; 0 if no code that depends on sample segments will run on it.
+//    GFA stores neither k nor sample segments (SampleSegmentTracker::save/load keeps those), so the graph gets the k
+//    given here; 0 if no code that depends on sample segments will run on it. Edge virtual types are read from the
+//    VT:A tag that Printer::printDirectGFA writes.
     AssemblyGraph LoadSupregraphFromGFA(logging::Logger &logger, size_t threads, const std::experimental::filesystem::path &path,
                                         size_t k = 0);
 }

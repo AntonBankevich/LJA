@@ -1,6 +1,7 @@
 #pragma once
 
 #include "graph_listeners.hpp"
+#include <experimental/filesystem>
 
 namespace ag {
 //    Owns the identity/structure of each vertex's sample (anchor) segments -- the minimal substrings that
@@ -21,6 +22,10 @@ namespace ag {
         void fireEdgeToSupreVertex(Vertex &v, Edge &e) override;
         void fireResolveVertex(Vertex &core, const VertexResolutionResult &resolution) override;
         void fireReplacePath(const PathReplacement &replacement) override;
+//        The segments inside the kept part move to the new vertex, shifted by the start cut. A kpomer chunk (one or more
+//        (k+1)-mers) reaching into the cut keeps its (k+1)-mers in the kept part, with all its support; the other
+//        segments, which no read covers (the cut's contract), are dropped.
+        void fireCutVertex(const VertexCut &cut) override;
 //        Used on DBGs, whose vertices have no sample segments, so the inner vertices it removes have none to lose.
         void fireMergePathToEdge(const RAGraphPath &path, Edge &new_edge) override;
 //        No vertex is removed and the new split vertices start without sample segments.
@@ -29,5 +34,11 @@ namespace ag {
 //        non-decreasing, never both equal), v.rc() holds exactly the mirror of v's samples, weight and raw_support are
 //        the sums over the samples, and k-mers have none.
         bool checkConsistency(std::ostream &os) override;
+
+//        Writes the sample segments of every vertex (both strands) as they are: true coordinates, type and raw support of
+//        every sample, and the vertex totals (weight, support, raw_support). Together with the graph's GFA this restores
+//        coverage_info exactly. load expects the graph loaded with the same vertex ids and no sample segments yet.
+        void save(const std::experimental::filesystem::path &file);
+        void load(const std::experimental::filesystem::path &file);
     };
 }

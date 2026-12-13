@@ -393,6 +393,10 @@ namespace dbg {
             Vertex &rcend = index.getVertex(std::get<4>(edge));
             res.addEdge(start, rcend.rc(), std::get<0>(edge), eid, rceid);
         }
+//        The parallel loop above leaves outgoing edges in thread order; everything downstream (e.g. the supre-vertex
+//        ids of Supregraph::FromDBG) follows that order, so it is made canonical.
+        for (Vertex &v : res.vertices())
+            v.sortOutgoing();
         logger.info() << "Finished loading graph" << std::endl;
         return std::move(res);
     }

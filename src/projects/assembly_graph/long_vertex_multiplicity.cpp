@@ -1,6 +1,7 @@
 #include "long_vertex_multiplicity.hpp"
 #include "multiplicity_network.hpp"
 #include "common/verify.hpp"
+#include "common/strongly_connected.hpp"
 #include <algorithm>
 #include <cmath>
 #include <fstream>
@@ -16,7 +17,6 @@
 using namespace ag;
 
 namespace {
-    constexpr double PRIOR_FLOOR = 1e-4;
     constexpr double MIN_DISPERSION = 0.01;
     constexpr double MAX_SAMPLE_LENGTH = 1e6;
     constexpr size_t NO_TAG = size_t(-1);
@@ -68,7 +68,8 @@ namespace {
 
 //    EM from the initial unit coverage; returns the model and its length-weighted mean log-likelihood.
     std::pair<CoverageModel, double> FitEM(const std::vector<std::pair<double, double>> &data, double unit,
-                                           bool fix_unit, size_t max_multiplicity) {
+                                           bool fix_unit, size_t max_multiplicity, double repeat_prior,
+                                           double fixed_sample_length) {
         double max_coverage = 0;
         double total_length = 0;
         for (const auto &[cov, len] : data) {
@@ -77,13 +78,14 @@ namespace {
         }
         CoverageModel model;
         model.unit_coverage = unit;
-        model.sample_length = 10000;
+        const bool fix_sample_length = fixed_sample_length > 0;
+        model.sample_length = fix_sample_length ? fixed_sample_length : 10000;
         model.dispersion = 0.1;
+        model.repeat_prior = repeat_prior;
         double score = -std::numeric_limits<double>::infinity();
         for (size_t iteration = 0; iteration < 200; iteration++) {
             size_t size = ModelSize(max_coverage, model.unit_coverage, max_multiplicity);
-            if (model.prior.size() != size)
-                model.prior.assign(size, 1.0 / double(size));
+            model.max_multiplicity = size;
 //            E-step
             std::vector<std::vector<double>> weights;
             double new_score = 0;
@@ -98,24 +100,16 @@ namespace {
                 weights.push_back(std::move(logw));
             }
             new_score /= total_length;
-//            M-step: prior and unit coverage
-            std::vector<double> prior(size, 0);
+//            M-step: unit coverage (the prior is fixed)
             double cov_sum = 0;
             double mult_sum = 0;
             for (size_t i = 0; i < data.size(); i++) {
                 const auto &[cov, len] = data[i];
                 for (size_t m = 1; m <= size; m++) {
-                    prior[m - 1] += len * weights[i][m - 1];
                     cov_sum += len * weights[i][m - 1] * cov;
                     mult_sum += len * weights[i][m - 1] * double(m);
                 }
             }
-            for (double &p : prior)
-                p = std::max(p / total_length, PRIOR_FLOOR);
-            double prior_sum = std::accumulate(prior.begin(), prior.end(), 0.0);
-            for (double &p : prior)
-                p /= prior_sum;
-            model.prior = prior;
             if (!fix_unit)
                 model.unit_coverage = cov_sum / mult_sum;
 //            M-step: variance terms by weighted least squares of squared residuals on (m c / l, (m c)^2),
@@ -141,23 +135,30 @@ namespace {
                     s_by += u * b * y;
                 }
             }
-            double det = s_aa * s_bb - s_ab * s_ab;
-            double r = det > 0 ? (s_ay * s_bb - s_by * s_ab) / det : -1;
-            double s = det > 0 ? (s_by * s_aa - s_ay * s_ab) / det : -1;
-            if (r < 1 || s < MIN_DISPERSION * MIN_DISPERSION) {
-//                One of the terms is not supported by the data: clamp it and refit the other one alone.
-                double r_only = s_aa > 0 ? (s_ay - MIN_DISPERSION * MIN_DISPERSION * s_ab) / s_aa : 1;
-                double s_only = s_bb > 0 ? (s_by - s_ab) / s_bb : MIN_DISPERSION * MIN_DISPERSION;
-                if (s_only >= MIN_DISPERSION * MIN_DISPERSION) {
-                    r = 1;
-                    s = s_only;
-                } else {
-                    r = std::max(1.0, r_only);
-                    s = MIN_DISPERSION * MIN_DISPERSION;
+            if (fix_sample_length) {
+//                Only sigma^2 is fitted: least squares of y - R a on b.
+                double r = model.sample_length;
+                double s = s_bb > 0 ? (s_by - r * s_ab) / s_bb : MIN_DISPERSION * MIN_DISPERSION;
+                model.dispersion = std::sqrt(std::max(s, MIN_DISPERSION * MIN_DISPERSION));
+            } else {
+                double det = s_aa * s_bb - s_ab * s_ab;
+                double r = det > 0 ? (s_ay * s_bb - s_by * s_ab) / det : -1;
+                double s = det > 0 ? (s_by * s_aa - s_ay * s_ab) / det : -1;
+                if (r < 1 || s < MIN_DISPERSION * MIN_DISPERSION) {
+//                    One of the terms is not supported by the data: clamp it and refit the other one alone.
+                    double r_only = s_aa > 0 ? (s_ay - MIN_DISPERSION * MIN_DISPERSION * s_ab) / s_aa : 1;
+                    double s_only = s_bb > 0 ? (s_by - s_ab) / s_bb : MIN_DISPERSION * MIN_DISPERSION;
+                    if (s_only >= MIN_DISPERSION * MIN_DISPERSION) {
+                        r = 1;
+                        s = s_only;
+                    } else {
+                        r = std::max(1.0, r_only);
+                        s = MIN_DISPERSION * MIN_DISPERSION;
+                    }
                 }
+                model.sample_length = std::min(r, MAX_SAMPLE_LENGTH);
+                model.dispersion = std::sqrt(s);
             }
-            model.sample_length = std::min(r, MAX_SAMPLE_LENGTH);
-            model.dispersion = std::sqrt(s);
             bool converged = std::abs(new_score - score) < 1e-7;
             score = new_score;
             if (converged)
@@ -311,59 +312,6 @@ namespace {
         }
     };
 
-//    Strongly connected components (Tarjan, iterative) of a graph on 0..n-1.
-    std::vector<size_t> StronglyConnected(const std::vector<std::vector<size_t>> &succ, size_t &count) {
-        size_t n = succ.size();
-        const size_t UNSET = size_t(-1);
-        std::vector<size_t> index(n, UNSET), low(n, 0), comp(n, UNSET);
-        std::vector<bool> on_stack(n, false);
-        std::vector<size_t> stack;
-        std::vector<std::pair<size_t, size_t>> calls;  // (vertex, next successor position)
-        size_t counter = 0;
-        count = 0;
-        for (size_t start = 0; start < n; start++) {
-            if (index[start] != UNSET)
-                continue;
-            calls.emplace_back(start, 0);
-            index[start] = low[start] = counter++;
-            stack.push_back(start);
-            on_stack[start] = true;
-            while (!calls.empty()) {
-                size_t v = calls.back().first;
-                size_t &pos = calls.back().second;
-                if (pos < succ[v].size()) {
-                    size_t w = succ[v][pos++];
-                    if (index[w] == UNSET) {
-                        index[w] = low[w] = counter++;
-                        stack.push_back(w);
-                        on_stack[w] = true;
-                        calls.emplace_back(w, 0);
-                    } else if (on_stack[w]) {
-                        low[v] = std::min(low[v], index[w]);
-                    }
-                    continue;
-                }
-                if (low[v] == index[v]) {
-                    while (true) {
-                        size_t w = stack.back();
-                        stack.pop_back();
-                        on_stack[w] = false;
-                        comp[w] = count;
-                        if (w == v)
-                            break;
-                    }
-                    count++;
-                }
-                calls.pop_back();
-                if (!calls.empty()) {
-                    size_t parent = calls.back().first;
-                    low[parent] = std::min(low[parent], low[v]);
-                }
-            }
-        }
-        return comp;
-    }
-
     struct BreakCount {
         size_t dead_sides = 0;
         size_t vertices = 0;
@@ -419,13 +367,12 @@ namespace {
         const CoverageModel &error_model;
         const MultiplicityParams &params;
         double break_rate;
-//        End and break costs after a long vertex of mean length: for the ambiguity cap.
+//        End cost after a long vertex of mean length.
         double end_cost;
-        double break_cost;
 
-//        Cost of one genome end (start) at the side of a vertex of this length: at a topological dead end or elsewhere.
+//        Cost of one genome end (start) at the side of a vertex of this length at a topological dead end; anywhere else
+//        it is params.break_cost.
         double endCost(double length) const {return EndCost(break_rate, length);}
-        double breakCost(double length) const {return params.break_cost_factor * endCost(length);}
 
 //        P(real) and the cost of one genome end at a dead end whose stretch has this length and coverage.
         std::pair<double, double> deadEndCost(double length, double coverage) const {
@@ -437,6 +384,8 @@ namespace {
 
         std::vector<double> longCosts(const Vertex &v) const {
             std::vector<double> costs;
+            if (v.size() >= params.min_unique)
+                return {0};
             if (!v.hasCoverageInfo()) {
                 for (size_t m = 1; m <= params.max_multiplicity; m++)
                     costs.push_back(-model.logPrior(m));
@@ -659,14 +608,20 @@ namespace {
         for (size_t x = 0; x < gadget.kinds.size(); x++) {
             if (!gadget.alive[x] || !(IsPortSink(gadget.kinds[x]) || IsPortSource(gadget.kinds[x])))
                 continue;
-            double length = double(node_vertex.at(x)->size());
+            const Vertex &v = *node_vertex.at(x);
+            double length = double(v.size());
+//            A long vertex without edges on this side (hanging) is an end of the sequence we have (e.g. a chromosome or
+//            region end): any number of genome copies may end (start) there for free, so its multiplicity is decided by
+//            its coverage alone.
             if (IsPortSink(gadget.kinds[x])) {
                 bool dead = !from_port_source[x];
-                double cost = dead ? ctx.endCost(length) : ctx.breakCost(length);
+                bool hanging = gadget.kinds[x] == NodeKind::long_in && v.inDeg() == 0;
+                double cost = hanging ? 0 : dead ? ctx.endCost(length) : ctx.params.break_cost;
                 end_arcs.emplace_back(network.addStart(net_node[x], cost), dead);
             } else {
                 bool dead = !to_port_sink[x];
-                double cost = dead ? ctx.endCost(length) : ctx.breakCost(length);
+                bool hanging = gadget.kinds[x] == NodeKind::long_out && v.outDeg() == 0;
+                double cost = hanging ? 0 : dead ? ctx.endCost(length) : ctx.params.break_cost;
                 end_arcs.emplace_back(network.addEnd(net_node[x], cost), dead);
             }
         }
@@ -700,7 +655,7 @@ namespace {
                     dead_end_costs[i].first, dead_end_costs[i].second, flow, region.level}});
         }
 
-        double cap = params.ambiguity_cap_factor * ctx.break_cost;
+        double cap = params.ambiguity_cap_factor * params.break_cost;
         res.long_count = longs.size();
         for (size_t i = 0; i < longs.size(); i++) {
             const Vertex &v = *longs[i];
@@ -779,9 +734,8 @@ double CoverageModel::logDensity(double coverage, double length, size_t multipli
 }
 
 double CoverageModel::logPrior(size_t multiplicity) const {
-    if (multiplicity == 0 || multiplicity > prior.size())
-        return std::log(PRIOR_FLOOR);
-    return std::log(std::max(prior[multiplicity - 1], PRIOR_FLOOR));
+    VERIFY(multiplicity >= 1);
+    return multiplicity == 1 ? 0 : std::log(repeat_prior);
 }
 
 double CoverageModel::cost(double coverage, double length, size_t multiplicity) const {
@@ -790,14 +744,14 @@ double CoverageModel::cost(double coverage, double length, size_t multiplicity) 
 
 double CoverageModel::logLikelihood(double coverage, double length) const {
     std::vector<double> values;
-    for (size_t m = 1; m <= prior.size(); m++)
+    for (size_t m = 1; m <= max_multiplicity; m++)
         values.push_back(logPrior(m) + logDensity(coverage, length, m));
     return LogSumExp(values);
 }
 
 size_t CoverageModel::mostLikely(double coverage, double length) const {
     size_t best = 1;
-    for (size_t m = 2; m <= prior.size(); m++)
+    for (size_t m = 2; m <= max_multiplicity; m++)
         if (cost(coverage, length, m) < cost(coverage, length, best))
             best = m;
     return best;
@@ -806,14 +760,14 @@ size_t CoverageModel::mostLikely(double coverage, double length) const {
 std::string CoverageModel::str() const {
     std::ostringstream os;
     os << "unit coverage " << unit_coverage << ", sample length " << sample_length << ", dispersion " << dispersion
-       << ", prior";
-    for (size_t m = 1; m <= prior.size() && m <= 8; m++)
-        os << " " << m << ":" << std::setprecision(3) << prior[m - 1];
+       << ", prior of each multiplicity >= 2: " << repeat_prior << " (one copy: 1), up to multiplicity "
+       << max_multiplicity;
     return os.str();
 }
 
 CoverageModel CoverageModel::Fit(logging::Logger &logger, const std::vector<std::pair<double, double>> &data,
-                                 size_t max_multiplicity, double unit_hint) {
+                                 size_t max_multiplicity, double unit_hint, double repeat_prior,
+                                 double sample_length) {
     VERIFY(!data.empty());
     double start = unit_hint > 0 ? unit_hint : CoverageMode(data);
 //    Vertices far below one copy can not be explained by any multiplicity >= 1: they are errors and would only distort
@@ -833,7 +787,7 @@ CoverageModel CoverageModel::Fit(logging::Logger &logger, const std::vector<std:
                   << min_coverage << " excluded" << std::endl;
     if (filtered.empty())
         filtered = data;
-    auto [model, score] = FitEM(filtered, start, unit_hint > 0, max_multiplicity);
+    auto [model, score] = FitEM(filtered, start, unit_hint > 0, max_multiplicity, repeat_prior, sample_length);
     logger.info() << "Coverage model: " << model.str() << ", mean log-likelihood " << score << std::endl;
     return model;
 }
@@ -866,17 +820,17 @@ LongVertexMultiplicities LongVertexMultiplicities::Estimate(logging::Logger &log
         logger.info() << "No long vertices with coverage. Skipping multiplicity estimation." << std::endl;
         return res;
     }
-    res.model = CoverageModel::Fit(logger, data, params.max_multiplicity, params.unit_coverage);
+    res.model = CoverageModel::Fit(logger, data, params.max_multiplicity, params.unit_coverage,
+                                   params.long_repeat_prior, params.sample_length);
     BreakCount breaks = CountObviousBreaks(graph, params.min_long, res.model.unit_coverage);
 //    One pseudo-break keeps the rate positive when no break is seen.
     res.break_rate = double(std::max<size_t>(breaks.dead_sides, 1)) / std::max(breaks.length, 1.0);
     double mean_length = breaks.vertices > 0 ? breaks.length / double(breaks.vertices) : double(params.min_long);
     res.end_cost = EndCost(res.break_rate, mean_length);
-    res.break_cost = params.break_cost_factor * res.end_cost;
     logger.info() << "Obvious genome breaks: " << breaks.dead_sides << " dead out-sides of " << breaks.vertices
                   << " long vertices with about one copy (both strands, total length " << size_t(breaks.length)
                   << "): " << res.break_rate * 1e6 << " breaks per Mb. Genome end cost after a long vertex of mean "
-                  << "length " << size_t(mean_length) << ": " << res.end_cost << " at dead ends, " << res.break_cost
+                  << "length " << size_t(mean_length) << ": " << res.end_cost << " at dead ends, " << params.break_cost
                   << " elsewhere" << std::endl;
 //    Error model: one "copy" at the length-weighted mean coverage of vertices below a quarter of a copy, with strong
 //    overdispersion (dispersion 1: the coverage of an error depends on how many reads happen to share it).
@@ -893,9 +847,9 @@ LongVertexMultiplicities LongVertexMultiplicities::Estimate(logging::Logger &log
     res.error_model.unit_coverage = error_length > 0 ? error_sum / error_length : 1;
     res.error_model.sample_length = res.model.sample_length;
     res.error_model.dispersion = 1;
-    res.error_model.prior = {1};
+    res.error_model.max_multiplicity = 1;
     logger.info() << "Error coverage model for dead ends: " << res.error_model.str() << std::endl;
-    Context ctx{res.model, res.error_model, params, res.break_rate, res.end_cost, res.break_cost};
+    Context ctx{res.model, res.error_model, params, res.break_rate, res.end_cost};
 
 //    Top level: weakly connected components, one per rc pair unless the component is its own rc.
     std::vector<Region> current;
@@ -1018,6 +972,10 @@ void LongVertexMultiplicities::printReport(const std::experimental::filesystem::
     }
 }
 
+std::string LongVertexMultiplicities::ReferenceLabel(const ReferenceCounter &reference, const Vertex &v) {
+    return reference ? "\\nref " + std::to_string(reference(v).total()) : "";
+}
+
 LongVertexMultiplicities::ReferenceCounter LongVertexMultiplicities::FromPaths(DLLAlignmentStorage &paths) {
     auto counts = std::make_shared<std::unordered_map<ConstVertexId, ReferenceCount>>();
     for (const auto &[vertex, traversals] : paths.vertexTraversals()) {
@@ -1098,24 +1056,22 @@ void LongVertexMultiplicities::printDeadEnds(const std::experimental::filesystem
         os << key.first->getInnerId() << "\t" << (est.forward ? "end" : "start") << "\t" << est.length << "\t"
            << est.coverage << "\t" << est.coverage / model.unit_coverage << "\t" << est.p_real << "\t"
            << CostStr(est.cost) << "\t" << est.flow << "\t" << est.level;
-        if (reference) {
-            ReferenceCount count = reference(*key.first);
-            os << "\t" << count.traversals + count.at_ends;
-        }
+        if (reference)
+            os << "\t" << reference(*key.first).total();
         os << "\n";
     }
 }
 
-VertexInfo LongVertexMultiplicities::vertexInfo() const {
+VertexInfo LongVertexMultiplicities::vertexInfo(const ReferenceCounter &reference) const {
     const std::unordered_map<const Vertex *, MultiplicityEstimate> *map = &estimates;
     const std::map<std::pair<const Vertex *, bool>, DeadEndEstimate> *ends = &dead_ends;
-    return VertexInfo::Labeler([map, ends](const Vertex &v) -> std::string {
+    return VertexInfo::Labeler([map, ends, reference](const Vertex &v) -> std::string {
         std::string res;
         auto it = map->find(&v);
         if (it != map->end()) {
             const MultiplicityEstimate &est = it->second;
             res = "Mult:" + std::to_string(est.multiplicity) + " (+" + CostStr(est.increase_cost) + "/-" +
-                  CostStr(est.decrease_cost) + ")";
+                  CostStr(est.decrease_cost) + ")" + ReferenceLabel(reference, v);
         }
         for (bool forward : {false, true}) {
             auto end = ends->find({&v, forward});

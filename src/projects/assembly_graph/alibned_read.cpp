@@ -24,8 +24,8 @@ void AlignedRead::correct(GraphPath  cpath) {
 }
 
 
-void AlignedRead::resetEdgeCodes() {
-    path.resetEdgeCodes();
+void AlignedRead::resetEdgeCodes(const EdgeCodeFunction &new_code) {
+    path.resetEdgeCodes(new_code);
     resetSuffixEnds(path);
 }
 

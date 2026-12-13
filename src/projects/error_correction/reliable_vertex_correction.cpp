@@ -26,6 +26,53 @@ namespace ag {
             return res;
         }
 
+        std::vector<std::pair<PathPosition, PathPosition>>
+        mergeCloseRegions(const GraphPath &read_path, const std::vector<std::pair<PathPosition, PathPosition>> &regions,
+                          size_t merge_distance) {
+            if (regions.empty())
+                return {};
+//            Reliable stretch i lies before regions[i] (i == regions.size(): after the last region); the stretches
+//            before the first and after the last region may be missing.
+            const size_t n = regions.size();
+            std::vector<bool> present(n + 1, true);
+            std::vector<size_t> length(n + 1, 0);
+            present[0] = regions.front().first != read_path.firstPosition();
+            present[n] = regions.back().second != read_path.lastPosition();
+            if (present[0])
+                length[0] = read_path.subPath(read_path.firstPosition(), regions.front().first - 1).len();
+            for (size_t i = 1; i < n; i++)
+                length[i] = read_path.subPath(regions[i - 1].second + 1, regions[i].first - 1).len();
+            if (present[n])
+                length[n] = read_path.subPath(regions.back().second + 1, read_path.lastPosition()).len();
+//            A stretch is kept if it is long enough; if none is, the longest one is kept as the read's anchor.
+            std::vector<bool> keep(n + 1, false);
+            bool any_kept = false;
+            size_t longest = size_t(-1);
+            for (size_t i = 0; i <= n; i++) {
+                if (!present[i])
+                    continue;
+                keep[i] = length[i] >= merge_distance;
+                any_kept = any_kept || keep[i];
+                if (longest == size_t(-1) || length[i] > length[longest])
+                    longest = i;
+            }
+            VERIFY(longest != size_t(-1));
+            if (!any_kept)
+                keep[longest] = true;
+            std::vector<std::pair<PathPosition, PathPosition>> res;
+            for (size_t i = 0; i < n; i++) {
+                if (i > 0 && !keep[i])
+                    res.back().second = regions[i].second;
+                else
+                    res.push_back(regions[i]);
+            }
+            if (present[0] && !keep[0])
+                res.front().first = read_path.firstPosition();
+            if (present[n] && !keep[n])
+                res.back().second = read_path.lastPosition();
+            return res;
+        }
+
 //        Maximal stretches of the read without reliable vertices that contain no unreliable vertex either (only
 //        unknown ones): they are never corrected.
         size_t countUnexaminedStretches(const GraphPath &read_path) {
@@ -100,7 +147,7 @@ namespace ag {
     void AbstractReliableVertexSplittingCorrectionAlgorithm::setReport(const std::experimental::filesystem::path &path) {
         report.open(path);
         report << "read\tpart\tlength\toutcome\talternatives\tbest_cost\tsecond_cost\tmax_cost\tfirst_vertex"
-                  "\tlast_vertex\tunreliable_vertices\n";
+                  "\tlast_vertex\tunreliable_vertices\tlong_alternative\n";
     }
 
     void AbstractReliableVertexSplittingCorrectionAlgorithm::record(const std::string &name, Part part,
@@ -117,7 +164,8 @@ namespace ag {
              << PartOutcomeName(correction.outcome) << "\t" << correction.alternatives << "\t"
              << CostStr(correction.best_cost) << "\t" << CostStr(correction.second_cost) << "\t"
              << CostStr(correction.max_cost) << "\t" << original.getStart().getInnerId() << "\t"
-             << original.getFinish().getInnerId() << "\t" << countUnreliable(original) << "\n";
+             << original.getFinish().getInnerId() << "\t" << countUnreliable(original) << "\t"
+             << correction.long_alternative << "\n";
         std::lock_guard<std::mutex> guard(report_lock);
         report << line.str();
     }
@@ -138,6 +186,12 @@ namespace ag {
                      << ("(" + std::to_string(outcome_length[p][o].load() / 1000) + "kb)");
             logger.info() << line.str() << std::endl;
         }
+        if (trim_dissimilar_tips)
+            logger.info() << dissimilar_tips << " tips without similar alternatives but with a long one dropped, "
+                          << dissimilar_tips_length / 1000 << " kb" << std::endl;
+        if (trim_uncorrectable || trim_dissimilar_tips)
+            logger.info() << trimmed_reads << " reads trimmed to their longest piece without uncorrectable parts, "
+                          << trimmed_length / 1000 << " kb of read paths removed" << std::endl;
     }
 
     std::string AbstractReliableVertexSplittingCorrectionAlgorithm::correctRead(const std::string &name,
@@ -151,11 +205,35 @@ namespace ag {
             reads_without_reliable += 1;
             return "";
         }
-        std::vector<std::pair<PathPosition, PathPosition>> unreliable_regions = findUnreliableRegions(read_path);
+        std::vector<std::pair<PathPosition, PathPosition>> unreliable_regions =
+                mergeCloseRegions(read_path, findUnreliableRegions(read_path), merge_distance);
         std::vector<std::string> messages;
         GraphPath corrected;
         if (unreliable_regions.empty())
             return "";
+//        With trimming, pieces of the read finished at a cut; corrected is the piece being assembled.
+        std::vector<GraphPath> pieces;
+        bool trimmed = false;
+        auto cut = [&](const PartCorrection &c) {
+            return trim_uncorrectable && c.outcome == PartOutcome::no_alternative;
+        };
+        auto cutTip = [&](const GraphPath &tip, const PartCorrection &c) {
+            if (cut(c))
+                return true;
+            if (!trim_dissimilar_tips || !c.long_alternative)
+                return false;
+            dissimilar_tips += 1;
+            dissimilar_tips_length += tip.truncLen();
+            return true;
+        };
+//        The read's vertex at pos alone, as a whole vertex except for the read's left cut if keep_left_cut.
+        auto vertexAt = [&read_path](PathPosition pos, bool keep_left_cut) {
+            GraphPath res = read_path.subPath(pos, pos);
+            if (!keep_left_cut)
+                res.setCutLeft(0);
+            res.setCutRight(0);
+            return res;
+        };
         PathPosition prev_pos = read_path.firstPosition();
         for (std::pair<PathPosition, PathPosition> region : unreliable_regions) {
             if (region.first != read_path.firstPosition() && region.first - 1 != prev_pos) {
@@ -176,11 +254,18 @@ namespace ag {
                     PartCorrection tc = correctTip(tip);
                     record(name, tip_in, tip, tc);
                     VERIFY(tc.path.getStart() == tip.getStart());
-                    if(!tc.message.empty()) {
-                        messages.emplace_back("i" + tc.message);
-                        VERIFY(tip != tc.path);
+                    if (cutTip(tip, tc)) {
+//                        The read starts at its anchor; its right cut, if the anchor is its last vertex, comes back
+//                        with that vertex after the loop.
+                        trimmed = true;
+                        corrected += vertexAt(region.second + 1, false);
+                    } else {
+                        if (!tc.message.empty()) {
+                            messages.emplace_back("i" + tc.message);
+                            VERIFY(tip != tc.path);
+                        }
+                        corrected += tc.path.RC();
                     }
-                    corrected += tc.path.RC();
                 }
             } else if (region.second == read_path.lastPosition()) {
                 GraphPath tail = read_path.subPath(region.first - 1, region.second);
@@ -193,13 +278,21 @@ namespace ag {
                     PartCorrection tc = correctTip(tip);
                     record(name, tip_out, tip, tc);
                     VERIFY(tc.path.getStart() == tip.getStart());
-                    if(!tc.message.empty()) {
-                        messages.emplace_back("o" + tc.message);
-                        VERIFY(tip != tc.path);
+                    if (cutTip(tip, tc)) {
+//                        The read ends with its whole anchor, which corrected already ends with unless nothing was
+//                        added before it (the anchor is the read's first vertex, or a piece was just cut there).
+                        trimmed = true;
+                        if (!corrected.valid())
+                            corrected = vertexAt(region.first - 1, true);
+                    } else {
+                        if(!tc.message.empty()) {
+                            messages.emplace_back("o" + tc.message);
+                            VERIFY(tip != tc.path);
+                        }
+//                        If the anchor is the read's first vertex, the read's left cut lies in it.
+                        tc.path.setCutLeft(tail.leftCut());
+                        corrected += tc.path;
                     }
-//                    If the anchor is the read's first vertex, the read's left cut lies in it.
-                    tc.path.setCutLeft(tail.leftCut());
-                    corrected += tc.path;
                 }
             } else {
                 GraphPath segment = read_path.subPath(region.first - 1, region.second + 1);
@@ -214,16 +307,39 @@ namespace ag {
                 PartCorrection sc = correctSegment(closed);
                 record(name, bulge, closed, sc);
                 VERIFY(sc.path.getStart() == segment.getStart() && sc.path.getFinish() == segment.getFinish());
-                if(!sc.message.empty()) {
-                    messages.emplace_back("b" + sc.message);
-                    VERIFY(closed != sc.path);
+                if (cut(sc)) {
+//                    The piece so far ends with the whole first end vertex; the next one starts with the whole second.
+                    trimmed = true;
+                    if (!corrected.valid())
+                        corrected = vertexAt(region.first - 1, true);
+                    pieces.push_back(std::move(corrected));
+                    corrected = vertexAt(region.second + 1, false);
+                } else {
+                    if(!sc.message.empty()) {
+                        messages.emplace_back("b" + sc.message);
+                        VERIFY(closed != sc.path);
+                    }
+                    sc.path.setCutLeft(segment.leftCut());
+                    corrected += sc.path;
                 }
-                sc.path.setCutLeft(segment.leftCut());
-                corrected += sc.path;
             }
         }
         if (prev_pos != read_path.endPosition()) {
             corrected += read_path.subPath(prev_pos, read_path.lastPosition());
+        }
+        if (trimmed) {
+            pieces.push_back(std::move(corrected));
+            size_t best = 0;
+            for (size_t i = 1; i < pieces.size(); i++)
+                if (pieces[i].len() > pieces[best].len())
+                    best = i;
+            const size_t original_length = read_path.len();
+            const size_t kept_length = pieces[best].len();
+            trimmed_reads += 1;
+            trimmed_length += original_length - std::min(original_length, kept_length);
+            messages.emplace_back("t" + std::to_string(pieces.size()));
+            read_path = std::move(pieces[best]);
+            return join("_", messages);
         }
         if(messages.empty())
             return "";

@@ -1,16 +1,20 @@
 // Interactive viewer for large dot files.
 //
-// Usage: dot_viewer <graph.dot> [--port 8080] [--host 127.0.0.1]
-// Then open http://<host>:<port>/ in a browser. Subgraphs are rendered server-side with graphviz.
+// Usage: dot_viewer [<graph.dot>] [--dir DIR ...] [--port 8080] [--host 127.0.0.1]
+// Then open http://<host>:<port>/ in a browser. Subgraphs are rendered server-side with graphviz. Several files can be
+// loaded and switched between in the page; the dot files under the browse directories are offered for loading.
 
 #include "dot_graph.hpp"
 #include "fold.hpp"
 #include "http_server.hpp"
+#include "reference_track.hpp"
 #include "viewer_page.hpp"
 
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <algorithm>
+#include <experimental/filesystem>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -217,6 +221,207 @@ namespace {
         return end != s.c_str() && v >= 0 ? v : folds.defaultThreshold();
     }
 
+    /// Modification time and size of a file; both zero if it can not be read.
+    struct FileStamp {
+        long long mtime_ns = 0;
+        long long size = 0;
+        bool operator==(const FileStamp &other) const {return mtime_ns == other.mtime_ns && size == other.size;}
+    };
+
+    FileStamp stampOf(const std::string &path) {
+        struct stat st{};
+        if (stat(path.c_str(), &st) != 0)
+            return {};
+        return {(long long) st.st_mtim.tv_sec * 1000000000LL + st.st_mtim.tv_nsec, (long long) st.st_size};
+    }
+
+    /// A loaded dot file with its foldings and reference alignments, and the file's stamp when it was read.
+    struct Document {
+        std::string path;
+        FileStamp stamp;
+        std::unique_ptr<DotGraph> graph;
+        std::unique_ptr<FoldCache> folds;
+        std::unique_ptr<ReferenceTrack> reference;
+
+        Document(const std::string &path_, const FoldParams &params) : path(path_), stamp(stampOf(path_)) {
+            auto start = std::chrono::steady_clock::now();
+            std::cerr << "Loading " << path << " ..." << std::endl;
+            graph = std::make_unique<DotGraph>(path);
+            double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+            std::cerr << "Loaded " << graph->nodeCount() << " vertices and " << graph->edgeCount() << " edges in "
+                      << secs << "s" << std::endl;
+            folds = std::make_unique<FoldCache>(*graph, params);
+            reference = std::make_unique<ReferenceTrack>(*graph, params);
+            size_t annotated = reference->contigs().empty() ? 0 : reference->addAnnotations(annotationFiles(path));
+            std::cerr << "Reference alignments: " << reference->marks().size() << " vertex stretches on "
+                      << reference->contigs().size() << " sequences, " << annotated << " annotated intervals"
+                      << std::endl;
+        }
+
+        /// Annotations of the reference: the .bed files in the dot file's directory and its parent (so the dots of a
+        /// subdirectory such as test_dots/cases share them); only intervals on the file's sequences are used.
+        static std::vector<std::string> annotationFiles(const std::string &dot_path) {
+            namespace fs = std::experimental::filesystem;
+            std::vector<std::string> res;
+            std::error_code ec;
+            fs::path dir;
+            try {
+                dir = fs::absolute(fs::path(dot_path)).parent_path();
+            } catch (const std::exception &) {
+                return res;
+            }
+            for (const fs::path &d : {dir, dir.parent_path()}) {
+                if (d.empty() || !fs::is_directory(d, ec))
+                    continue;
+                for (fs::directory_iterator it(d, ec), end; !ec && it != end; it.increment(ec))
+                    if (fs::is_regular_file(it->status()) && it->path().extension() == ".bed")
+                        res.push_back(it->path().string());
+            }
+            std::sort(res.begin(), res.end());
+            res.erase(std::unique(res.begin(), res.end()), res.end());
+            return res;
+        }
+    };
+
+    /// The loaded documents, one of them current (the one the views show), and the directories whose dot files are
+    /// offered for loading. Requests hold a shared_ptr to the document they work on, so switching or reloading never
+    /// pulls a graph from under a running request. Files are read outside the lock.
+    class Workspace {
+    public:
+        /// Browse directories and opened files are kept as canonical paths, so a file is the same entry however it
+        /// was named (relative, absolute, through a link) and a directory given twice is browsed once.
+        Workspace(FoldParams params_, const std::vector<std::string> &dirs_) : params(std::move(params_)) {
+            for (const std::string &dir : dirs_) {
+                std::string c = canonicalPath(dir);
+                if (std::find(dirs.begin(), dirs.end(), c) == dirs.end())
+                    dirs.push_back(c);
+            }
+        }
+
+        static std::string canonicalPath(const std::string &path) {
+            std::error_code ec;
+            std::experimental::filesystem::path c = std::experimental::filesystem::canonical(path, ec);
+            return ec ? path : c.string();
+        }
+
+        std::shared_ptr<Document> current() {
+            std::lock_guard<std::mutex> lock(mutex);
+            return docs.empty() ? nullptr : docs[current_index];
+        }
+
+        /// Makes the document of path current, loading it if it is not loaded yet.
+        std::shared_ptr<Document> open(const std::string &given_path) {
+            const std::string path = canonicalPath(given_path);
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                for (size_t i = 0; i < docs.size(); ++i)
+                    if (docs[i]->path == path) {
+                        current_index = i;
+                        return docs[i];
+                    }
+            }
+            std::shared_ptr<Document> doc = std::make_shared<Document>(path, params);
+            std::lock_guard<std::mutex> lock(mutex);
+            docs.push_back(doc);
+            current_index = docs.size() - 1;
+            return doc;
+        }
+
+        bool select(size_t index) {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (index >= docs.size())
+                return false;
+            current_index = index;
+            return true;
+        }
+
+        /// Reads document index from its file again and makes it current.
+        std::shared_ptr<Document> reload(size_t index) {
+            std::string path;
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                if (index >= docs.size())
+                    return nullptr;
+                path = docs[index]->path;
+            }
+            std::shared_ptr<Document> doc = std::make_shared<Document>(path, params);
+            std::lock_guard<std::mutex> lock(mutex);
+            docs[index] = doc;
+            current_index = index;
+            return doc;
+        }
+
+        /// {"ok", "current", "loaded": [{id, path, name, nodes, edges, changed}], "available": [{path, name}], "dirs"}.
+        /// A loaded file has changed if its modification time or size differs from when it was read.
+        std::string filesJson() {
+            std::vector<std::shared_ptr<Document>> snapshot;
+            size_t cur;
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                snapshot = docs;
+                cur = current_index;
+            }
+            std::ostringstream os;
+            os << "{\"ok\":true,\"current\":" << (snapshot.empty() ? -1 : (long long) cur) << ",\"loaded\":[";
+            for (size_t i = 0; i < snapshot.size(); ++i) {
+                const Document &d = *snapshot[i];
+                os << (i ? "," : "") << "{\"id\":" << i << ",\"path\":\"" << jsonEscape(d.path) << "\",\"name\":\""
+                   << jsonEscape(baseName(d.path)) << "\",\"nodes\":" << d.graph->nodeCount() << ",\"edges\":"
+                   << d.graph->edgeCount() << ",\"changed\":" << (stampOf(d.path) == d.stamp ? "false" : "true") << "}";
+            }
+            os << "],\"available\":[";
+            std::vector<std::string> files = availableFiles();
+            for (size_t i = 0; i < files.size(); ++i)
+                os << (i ? "," : "") << "{\"path\":\"" << jsonEscape(files[i]) << "\",\"name\":\""
+                   << jsonEscape(relativeName(files[i])) << "\"}";
+            os << "],\"dirs\":[";
+            for (size_t i = 0; i < dirs.size(); ++i)
+                os << (i ? "," : "") << "\"" << jsonEscape(dirs[i]) << "\"";
+            os << "]}";
+            return os.str();
+        }
+
+    private:
+        FoldParams params;
+        std::vector<std::string> dirs;
+        std::mutex mutex;
+        std::vector<std::shared_ptr<Document>> docs;
+        size_t current_index = 0;
+
+        static std::string baseName(const std::string &path) {
+            size_t slash = path.find_last_of('/');
+            return slash == std::string::npos ? path : path.substr(slash + 1);
+        }
+
+        /// The path relative to the browse directory containing it.
+        std::string relativeName(const std::string &path) const {
+            for (const std::string &dir : dirs)
+                if (path.size() > dir.size() && path.compare(0, dir.size(), dir) == 0 && path[dir.size()] == '/')
+                    return path.substr(dir.size() + 1);
+            return path;
+        }
+
+        /// The .dot files under the browse directories (at most 8 levels deep), sorted by path.
+        std::vector<std::string> availableFiles() const {
+            namespace fs = std::experimental::filesystem;
+            std::vector<std::string> res;
+            for (const std::string &dir : dirs) {
+                std::error_code ec;
+                if (!fs::is_directory(dir, ec))
+                    continue;
+                for (fs::recursive_directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+                    if (it.depth() >= 8)
+                        it.disable_recursion_pending();
+                    if (fs::is_regular_file(it->status()) && it->path().extension() == ".dot")
+                        res.push_back(it->path().string());
+                }
+            }
+            std::sort(res.begin(), res.end());
+            res.erase(std::unique(res.begin(), res.end()), res.end());
+            return res;
+        }
+    };
+
     HttpResponse renderFoldView(const FoldedGraph &folded, const std::string &view, const std::string &engine,
                                 bool hide_isolated) {
         std::string dot_text, title;
@@ -248,18 +453,59 @@ namespace {
         return jsonResponse(os.str());
     }
 
-    HttpResponse handle(const DotGraph &graph, FoldCache &folds, const HttpRequest &req) {
-        if (req.path == "/api/fold") {
-            std::string view = getString(req, "view", "top");
-            std::shared_ptr<const FoldedGraph> folded = folds.get(getThreshold(req, folds));
-            return renderFoldView(*folded, view.empty() ? "top" : view, getString(req, "engine", "dot"),
-                                  getString(req, "hide_isolated", "1") != "0");
-        }
+    HttpResponse handle(Workspace &ws, const HttpRequest &req);
+
+//    Requests about the current document's graph.
+    HttpResponse handleGraph(const Document &doc, const HttpRequest &req);
+
+    HttpResponse handle(Workspace &ws, const HttpRequest &req) {
         if (req.path == "/" || req.path == "/index.html") {
             HttpResponse resp;
             resp.content_type = "text/html; charset=utf-8";
             resp.body = VIEWER_PAGE;
             return resp;
+        }
+        try {
+            if (req.path == "/api/files")
+                return jsonResponse(ws.filesJson());
+            if (req.path == "/api/open") {
+                std::string path = getString(req, "path");
+                if (path.empty())
+                    return errorResponse("No file given");
+                if (access(path.c_str(), R_OK) != 0)
+                    return errorResponse("Can not read " + path);
+                ws.open(path);
+                return jsonResponse(ws.filesJson());
+            }
+            if (req.path == "/api/select") {
+                if (!ws.select(getNumber(req, "id", size_t(-1))))
+                    return errorResponse("Unknown file");
+                return jsonResponse(ws.filesJson());
+            }
+            if (req.path == "/api/reload") {
+                if (!ws.reload(getNumber(req, "id", size_t(-1))))
+                    return errorResponse("Unknown file");
+                return jsonResponse(ws.filesJson());
+            }
+        } catch (const std::exception &e) {
+            return errorResponse(e.what());
+        }
+        std::shared_ptr<Document> doc = ws.current();
+        if (!doc)
+            return errorResponse("No file loaded: choose one in the Files panel");
+        return handleGraph(*doc, req);
+    }
+
+    HttpResponse handleGraph(const Document &doc, const HttpRequest &req) {
+        const DotGraph &graph = *doc.graph;
+        FoldCache &folds = *doc.folds;
+        if (req.path == "/api/reference")
+            return jsonResponse(doc.reference->json());
+        if (req.path == "/api/fold") {
+            std::string view = getString(req, "view", "top");
+            std::shared_ptr<const FoldedGraph> folded = folds.get(getThreshold(req, folds));
+            return renderFoldView(*folded, view.empty() ? "top" : view, getString(req, "engine", "dot"),
+                                  getString(req, "hide_isolated", "1") != "0");
         }
         if (req.path == "/api/info") {
             std::ostringstream os;
@@ -317,6 +563,17 @@ namespace {
             sel.highlighted_edges = getIndexList(req, "highlight", graph.edgeCount());
             return renderSelection(graph, sel, engine);
         }
+        if (req.path == "/api/add") { // the current vertices plus one more (without its neighbours)
+            Selection sel;
+            sel.nodes = getIndexList(req, "nodes", graph.nodeCount());
+            size_t vertex = getNumber(req, "vertex", graph.nodeCount());
+            if (vertex >= graph.nodeCount())
+                return errorResponse("Unknown vertex");
+            if (std::find(sel.nodes.begin(), sel.nodes.end(), vertex) == sel.nodes.end())
+                sel.nodes.push_back(vertex);
+            sel.highlighted_edges = getIndexList(req, "highlight", graph.edgeCount());
+            return renderSelection(graph, sel, engine);
+        }
         HttpResponse resp;
         resp.status = 404;
         resp.body = "Not found";
@@ -330,10 +587,17 @@ int main(int argc, char **argv) {
     int port = 8080;
     FoldParams fold_params;
     std::string dump_top;
+    std::vector<std::string> dirs;
+    bool help = false;
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
         bool has_value = i + 1 < argc;
-        if ((arg == "--port" || arg == "-p") && has_value) {
+        if (arg == "--dir" && has_value) {
+            std::string dir = argv[++i];
+            while (dir.size() > 1 && dir.back() == '/')
+                dir.pop_back();
+            dirs.push_back(dir);
+        } else if ((arg == "--port" || arg == "-p") && has_value) {
             port = std::atoi(argv[++i]);
         } else if (arg == "--host" && has_value) {
             host = argv[++i];
@@ -350,14 +614,24 @@ int main(int argc, char **argv) {
         } else if (arg == "--dump-top" && has_value) {
             dump_top = argv[++i];
         } else if (arg == "-h" || arg == "--help") {
-            path.clear();
+            help = true;
             break;
         } else {
             path = arg;
         }
     }
-    if (path.empty()) {
-        std::cerr << "Usage: " << argv[0] << " <graph.dot> [options]\n"
+//    Browse directories: the given ones, the initial file's directory and ./test_dots if it exists.
+    if (!path.empty()) {
+        size_t slash = path.find_last_of('/');
+        dirs.push_back(slash == std::string::npos ? "." : path.substr(0, slash));
+    }
+    struct stat st{};
+    if (stat("test_dots", &st) == 0 && S_ISDIR(st.st_mode))
+        dirs.push_back("test_dots");
+    if (help || (path.empty() && dirs.empty())) {
+        std::cerr << "Usage: " << argv[0] << " [<graph.dot>] [options]\n"
+                  << "  --dir DIR             offer the dot files under DIR for loading (repeatable; ./test_dots and\n"
+                  << "                        the initial file's directory are always offered)\n"
                   << "  --port N              (default 8080)\n"
                   << "  --host ADDR           (default 127.0.0.1)\n"
                   << "  --long LEN            vertices at least this long are cut when folding (default 50000)\n"
@@ -370,31 +644,30 @@ int main(int argc, char **argv) {
         return 1;
     }
     try {
-        auto start = std::chrono::steady_clock::now();
-        std::cerr << "Loading " << path << " ..." << std::endl;
-        DotGraph graph(path);
-        double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-        std::cerr << "Loaded " << graph.nodeCount() << " vertices and " << graph.edgeCount() << " edges in "
-                  << secs << "s" << std::endl;
-        FoldCache folds(graph, fold_params);
-        std::shared_ptr<const FoldedGraph> folded = folds.get(fold_params.long_threshold);
-        if (!dump_top.empty()) {
-            size_t hidden = 0;
-            std::ofstream(dump_top) << folded->topDot(false, hidden);
-            std::cerr << "Wrote folded graph to " << dump_top << std::endl;
-            return 0;
-        }
-        // Start rendering the default top view now: for big graphs graphviz takes a while.
-        std::thread([folded]() {
-            try {
-                renderFoldView(*folded, "top", "dot", true);
-                std::cerr << "Folded graph rendered" << std::endl;
-            } catch (const std::exception &e) {
-                std::cerr << "Rendering folded graph failed: " << e.what() << std::endl;
+        Workspace ws(fold_params, dirs);
+        if (!path.empty()) {
+            std::shared_ptr<Document> doc = ws.open(path);
+            std::shared_ptr<const FoldedGraph> folded = doc->folds->get(fold_params.long_threshold);
+            if (!dump_top.empty()) {
+                size_t hidden = 0;
+                std::ofstream(dump_top) << folded->topDot(false, hidden);
+                std::cerr << "Wrote folded graph to " << dump_top << std::endl;
+                return 0;
             }
-        }).detach();
-        HttpServer server(host, port, [&graph, &folds](const HttpRequest &req) {
-            return handle(graph, folds, req);
+            // Start rendering the default top view now: for big graphs graphviz takes a while.
+            std::thread([doc, folded]() {
+                try {
+                    renderFoldView(*folded, "top", "dot", true);
+                    std::cerr << "Folded graph rendered" << std::endl;
+                } catch (const std::exception &e) {
+                    std::cerr << "Rendering folded graph failed: " << e.what() << std::endl;
+                }
+            }).detach();
+        }
+        for (const std::string &dir : dirs)
+            std::cerr << "Offering the dot files under " << dir << std::endl;
+        HttpServer server(host, port, [&ws](const HttpRequest &req) {
+            return handle(ws, req);
         });
         std::cerr << "Serving on http://" << host << ":" << port << "/" << std::endl;
         server.run();

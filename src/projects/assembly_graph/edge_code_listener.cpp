@@ -56,6 +56,15 @@ void EdgeCodeListener::fireReplacePath(const PathReplacement &rep) {
                 rep.replacement(out).edge_code = to_end ? codes + out.edge_code : out.edge_code;
 }
 
+//    Every replacement keeps the code of the edge it replaces (paths through it keep their codes). Each strand's call sets
+//    the edges leaving its old vertex and their rc, so every edge is set once.
+void EdgeCodeListener::fireCutVertex(const VertexCut &cut) {
+    for (Edge &out : cut.oldVertex()) {
+        cut.replacement(out).edge_code = out.edge_code;
+        cut.replacement(out.rc()).edge_code = out.rc().edge_code;
+    }
+}
+
 void EdgeCodeListener::fireMergePathToEdge(const RAGraphPath &path, Edge &new_edge) {
     SequenceBuilder sb;
     for(Edge &e : path.edges()) sb.append(e.edge_code);

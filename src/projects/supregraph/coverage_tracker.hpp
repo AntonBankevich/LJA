@@ -3,6 +3,7 @@
 #include "assembly_graph/assembly_graph.hpp"
 #include "assembly_graph/data_structures/read_alignment_storage.hpp"
 #include "spg_listener.hpp"
+#include <experimental/filesystem>
 
 namespace spg {
     using ag::AssemblyGraph;
@@ -45,6 +46,13 @@ namespace spg {
         void adjustSupport(Vertex &v, size_t left, size_t right, __int64_t mult);
     public:
         CoverageTracker(AssemblyGraph &graph, ag::AlignedReadStorage &storage, logging::Logger &logger, size_t threads);
+//        Restores a tracker written by save without replaying reads: the support it owns is in the vertices' sample
+//        segments, loaded before (SampleSegmentTracker::load). The scale factors come from the read length histogram
+//        taken when the tracker was first built, which later read changes do not update, so they are read from file.
+        CoverageTracker(AssemblyGraph &graph, ag::AlignedReadStorage &storage,
+                        const std::experimental::filesystem::path &file);
+//        Writes the scale factors (window_capacity, total_bases, kpomer_multiplier) exactly.
+        void save(const std::experimental::filesystem::path &file) const;
 
 //        Replays every read currently in storage; the constructor calls it.
         void fillFromStorage(logging::Logger &logger, size_t threads);

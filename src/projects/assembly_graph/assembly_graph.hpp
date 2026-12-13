@@ -7,6 +7,7 @@
 #include "vertex_resolution.hpp"
 #include "edge_code_listener.hpp"
 #include "sample_segment_tracker.hpp"
+#include "influence_tracker.hpp"
 #include "common/output_utils.hpp"
 #include "sequences/contigs.hpp"
 
@@ -79,6 +80,7 @@ namespace ag {
 //        the others can rely on edge codes and sample segments being up to date.
         EdgeCodeListener edgeCodeListener;
         SampleSegmentTracker sampleSegmentTracker;
+        InfluenceTracker influenceTracker;
 
         Vertex &innerAddVertex(typename Vertex::id_type id, bool canonical, VertexData data);
 
@@ -104,8 +106,10 @@ namespace ag {
         void setHash(ag::Vertex &v, hashing::htype hash) { v.hash = hash; }
     public:
 
-        explicit AssemblyGraph(size_t k = 0) : k(k), edgeCodeListener(*this), sampleSegmentTracker(*this) {}
+        explicit AssemblyGraph(size_t k = 0) : k(k), edgeCodeListener(*this), sampleSegmentTracker(*this), influenceTracker(*this) {}
         size_t getK() const {return k;}
+        SampleSegmentTracker &getSampleSegments() {return sampleSegmentTracker;}
+        InfluenceTracker &getInfluence() {return influenceTracker;}
         virtual ~AssemblyGraph();
         AssemblyGraph(AssemblyGraph &&other) = default;
         AssemblyGraph &operator=(AssemblyGraph &&other) = default;
@@ -140,7 +144,12 @@ namespace ag {
         Vertex &addVertex(const Sequence &seq, const VertexData &data, VertexBucket::Subbucket &sub);
         Edge &addEdgeLockFree(Vertex &start, Vertex &end, const Sequence &tseq, const Sequence &rctseq, EdgeData data, EdgeIdType eid = {}, EdgeIdType rcid = {});
         void removeEdgeLockFree(Edge &edge);
-        void resetEdgeCodes(logging::Logger &logger, size_t threads);//        TODO: this should be run in parallel
+//        Shortens every edge code to ResetCode(edge). Listeners are fired first, while the old codes are in place, and
+//        get ResetCode to translate. TODO: this should be run in parallel
+        void resetEdgeCodes(logging::Logger &logger, size_t threads);
+//        The code of an edge after resetEdgeCodes: its first nucleotide, empty for suffix, virtually suffix and merge
+//        edges.
+        static Sequence ResetCode(const Edge &edge);
         //DBG specific
         Edge &mergePathToEdgeLockFree(const GraphPath &path);
         Edge &mergeTipsToEdge(Edge &leftEdge, Edge &rightEdge, AlignmentForm alignment);
@@ -176,6 +185,17 @@ namespace ag {
 //        becomes the prefix edge w.rc() -> v followed by the suffix edge v -> w, its rc. Requires w != w.rc().
 //        Returns v, created through sub if it is given.
         Vertex &extendVertexLockFree(Edge &suffix_edge, VertexBucket::Subbucket *sub = nullptr);
+//        Trims v at its hanging ends: start_cut letters off its start (v must have no incoming edges if start_cut > 0)
+//        and end_cut letters off its end (no outgoing edges if end_cut > 0). v is replaced by a new vertex spelling
+//        v[start_cut, |v| - end_cut); every y -> v becomes y -> v' without the last end_cut letters and every v -> z
+//        becomes v' -> z, its rc without the last start_cut letters, keeping codes and virtual types; v is isolated and
+//        marked (see VertexCut, fireCutVertex). Requires v != v.rc(), no edge between v and itself or v.rc(), the new
+//        vertex at least k long, and every replaced edge to keep letters of its own (end_cut below the truncSize of every
+//        y -> v, start_cut below that of every rc of v -> z). Nothing of the reads and paths on v may lie in the cut
+//        letters: the caller's contract (see DecisionRule::judgeCuts). With both cuts 0, returns v unchanged. Returns
+//        the new vertex, created through sub if it is given.
+        Vertex &cutHangingVertexLockFree(Vertex &v, size_t start_cut, size_t end_cut,
+                                         VertexBucket::Subbucket *sub = nullptr);
 
 //-------------------Derived graph operations. These call core graph operations.-------------------------
         Vertex &addVertex(const Sequence &seq, typename Vertex::id_type id = Vertex::id_type()) {return addVertex(seq, {}, id);}
@@ -199,6 +219,8 @@ namespace ag {
 //        edge list changes, so independent vertices can be isolated in parallel.
         void isolateAndMark(Vertex &vertex);
         ag::VertexResolutionResult resolveVertex(Vertex &core, const VertexResolutionPlan &resolution);
+//        cutHangingVertexLockFree under the locks of v, v.rc() and every neighbour whose edges are replaced.
+        Vertex &cutHangingVertex(Vertex &v, size_t start_cut, size_t end_cut, VertexBucket::Subbucket *sub = nullptr);
 //        Locks the path's ends and merges it into a single edge. A path of a single edge (isSingleton) is already merged:
 //        that edge is returned unchanged. The check is done under the lock, since other threads merging paths from the
 //        same ends change their edge lists.

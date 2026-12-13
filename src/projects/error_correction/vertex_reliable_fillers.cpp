@@ -39,6 +39,41 @@ namespace ag {
         return fill(graph);
     }
 
+    size_t MultiplicityReliableFiller::loggedRefill(logging::Logger &logger, AssemblyGraph &graph) const {
+        logger.info() << "Filling reliable vertices from multiplicities" << std::endl;
+        coverage_filler.refill(graph);
+        const std::unordered_set<const Vertex *> trusted = shorts.trustedVertices(delta);
+        size_t long_reliable = 0, short_reliable = 0, short_unreliable = 0, cyclic = 0;
+        for (Vertex &v : graph.vertices()) {
+            if (const MultiplicityEstimate *est = longs.get(v)) {
+                if (est->multiplicity > 0) {
+                    v.reliability = VertexReliability::reliable;
+                    long_reliable += v.isCanonical();
+                }
+                continue;
+            }
+            const ShortVertexEstimate *est = shorts.get(v);
+            if (est == nullptr)
+                continue;
+            if (trusted.count(&v) == 0) {
+                cyclic += v.isCanonical();
+                continue;
+            }
+            v.reliability = est->multiplicity > 0 ? VertexReliability::reliable : VertexReliability::unreliable;
+            (est->multiplicity > 0 ? short_reliable : short_unreliable) += v.isCanonical();
+        }
+        const size_t normalized = coverage_filler.normalizeReliability(graph);
+        size_t reliable = 0;
+        for (Vertex &v : graph.vertices())
+            reliable += v.isCanonical() && v.reliability == VertexReliability::reliable;
+        logger.info() << "Marked from multiplicities: " << long_reliable << " long vertices reliable, "
+                      << short_reliable << " trusted short vertices reliable and " << short_unreliable
+                      << " unreliable; " << cyclic << " untrusted short vertices (on cycles) keep their coverage marks; "
+                      << normalized << " suffixes of reliable vertices made reliable; " << reliable
+                      << " reliable vertices in total" << std::endl;
+        return reliable;
+    }
+
     size_t VertexCoverageReliableFiller::loggedRefill(logging::Logger &logger, AssemblyGraph &graph) const {
         logger.info() << "Running VertexCoverageReliableFiller" << std::endl;
         size_t res = refill(graph);

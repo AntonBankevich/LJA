@@ -53,8 +53,8 @@ bool ExtendLeft(Vertex &vertex, const std::unordered_map<VertexId, Segment<Verte
 std::unordered_map <std::string, std::experimental::filesystem::path>
 RunPolishing(logging::Logger &logger, size_t threads, const std::experimental::filesystem::path &dir,
              const std::experimental::filesystem::path &gfa_file,
-             const io::Library &corrected_reads, const std::experimental::filesystem::path &read_alignments,
-             const io::Library &reads, size_t min_alignment, bool debug) {
+             const io::Library &corrected_reads, const std::experimental::filesystem::path &read_paths,
+             const io::Library &reads, size_t min_alignment, size_t max_absorbed, bool debug) {
     logger.info() << "Performing polishing and homopolymer uncompression" << std::endl;
     ag::AssemblyGraph graph = LoadSupregraphFromGFA(logger, threads, gfa_file);
     // std::vector<Segment<Vertex>> extra;
@@ -71,11 +71,15 @@ RunPolishing(logging::Logger &logger, size_t threads, const std::experimental::f
     //     segs[seg.contig().rc().getId()] = seg.RC();
     // }
     DecompressingManager manager(graph, dir, min_alignment, 40000, debug);
-    manager.ReduceAndUncompress(logger, threads, corrected_reads, read_alignments, reads);
+    bool use_paths = !read_paths.empty();
+    if (use_paths)
+        manager.PolishContigPaths(logger, threads, read_paths, reads, max_absorbed);
+    else
+        manager.ReduceAndUncompress(logger, threads, corrected_reads, reads);
     manager.printReduction(dir/"reduction.dot");
     manager.calculateOverlaps(logger, threads);
     manager.printUncompressedGraph(logger, threads, dir/"final_graph.gfa");
-    std::vector<Contig> assembly = manager.printAssembly(logger, threads);
+    std::vector<Contig> assembly = use_paths ? manager.contigAssembly() : manager.printAssembly();
     PrintAssemblyStatistics(logger, assembly);
     std::ofstream os_cut(dir / "assembly.fasta");
     for(Contig &contig : assembly) {
@@ -93,9 +97,10 @@ PolishingPhase::innerRun(logging::Logger &logger, size_t threads, const std::exp
                          const std::unordered_map<std::string, io::Library> &input) {
     logger.info() << "Started homopolymer uncompression and polishing phase\n";
     size_t min_alignment = std::stoull(parameterValues.getValue("min-alignment"));
+    size_t max_absorbed = std::stoull(parameterValues.getValue("max-absorbed-repeat"));
     if (realign)
         return RunPolishing(logger, threads, dir, input.at("graph").front(), input.at("corrected_reads"), {},
-                            input.at("reads"), min_alignment, debug);
-    return RunPolishing(logger, threads, dir, input.at("graph").front(), {}, input.at("read_alignments").front(),
-                        input.at("reads"), min_alignment, debug);
+                            input.at("reads"), min_alignment, max_absorbed, debug);
+    return RunPolishing(logger, threads, dir, input.at("graph").front(), {}, input.at("read_paths").front(),
+                        input.at("reads"), min_alignment, max_absorbed, debug);
 }

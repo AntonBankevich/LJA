@@ -161,6 +161,9 @@ namespace ag {
 //    real prefix edge), or merge (both; to be merged as soon as possible). Set once, by the operation creating the edge;
 //    DBG edges stay unset. The rc edge has suffix and prefix swapped.
     enum class VirtualType : unsigned char { unset = 0, suffix = 1, prefix = 2, merge = 3 };
+//    One-letter tag of a virtual type in saved graphs (GFA VT:A tag): u(nset), s(uffix), p(refix), m(erge).
+    char VirtualTypeTag(VirtualType type);
+    VirtualType ParseVirtualTypeTag(char tag);
 
     struct EdgeData {
     protected:
@@ -180,6 +183,14 @@ namespace ag {
         EdgeData RC() const {return {};}
     };
 
+//    The first and last influence marker of a vertex (see InfluenceTracker), in half letters from its start. Unset means a
+//    single marker at the centre of the vertex, as every DBG k-mer starts with.
+    struct InfluenceSpan {
+        __int64_t first2 = -1;
+        __int64_t last2 = -1;
+        bool isSet() const {return first2 >= 0;}
+    };
+
     struct VertexData {
         static const hashing::htype default_hash;
     protected:
@@ -192,6 +203,7 @@ namespace ag {
 //        TODO: get rid of this or at least control access
         mutable VertexReliability reliability = VertexReliability::unknown;
         CoverageSamples coverage_info;
+        InfluenceSpan influence;
         double getSPGCoverage() const {return double(coverage_info.support) / coverage_info.weight;}
 //        Same ratio computed from the unscaled (no read-length correction) vote counts -- see
 //        CoverageSamples::raw_support/Sample::raw_support.

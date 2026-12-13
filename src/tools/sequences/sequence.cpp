@@ -97,6 +97,16 @@ bool Sequence::operator==(const Sequence &that) const {
     return true;
 }
 
+//    Word by word as operator== compares, so equal sequences hash equally.
+size_t Sequence::hash() const {
+    size_t res = std::hash<size_t>()(size_);
+    for (size_t i = 0; i < size_; i += NuclBuffer::STN) {
+        const size_t cnt = std::min(NuclBuffer::STN, size_ - i);
+        res ^= std::hash<NuclBuffer::ST>()(packed(i, cnt)) + 0x9e3779b97f4a7c15ULL + (res << 6u) + (res >> 2u);
+    }
+    return res;
+}
+
 //    A forward view is copied with memcpy when both positions start a word, otherwise (and for a reverse-complement
 //    view) a word of nucleotides at a time.
 void Sequence::copyTo(NuclBuffer &dst, size_t dst_pos) const {

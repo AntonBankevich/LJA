@@ -1,6 +1,7 @@
 #pragma once
 
 #include "assembly_graph/assembly_graph.hpp"
+#include "assembly_graph/short_vertex_multiplicity.hpp"
 
 namespace ag {
 //    Coverage-threshold analogue of dbg's CoverageReliableFiller (see reliable_fillers.hpp), but for
@@ -11,10 +12,12 @@ namespace ag {
     class VertexCoverageReliableFiller {
     private:
         double threshold;
-        size_t normalizeReliability(AssemblyGraph &graph) const ;
 
     public:
         explicit VertexCoverageReliableFiller(double threshold) : threshold(threshold) {}
+//        A suffix of a reliable vertex (the finish of a suffix edge from it) is made reliable too. Returns how many
+//        vertices it marked.
+        size_t normalizeReliability(AssemblyGraph &graph) const;
 
 //        Marks vertices with coverage >= threshold as reliable; leaves everything else untouched.
         size_t fill(AssemblyGraph &graph) const;
@@ -22,6 +25,25 @@ namespace ag {
 //        Resets every vertex to VertexReliability::unknown first, then fills -- use this between
 //        passes of an iterative pipeline where coverage estimates keep changing.
         size_t refill(AssemblyGraph &graph) const;
+        size_t loggedRefill(logging::Logger &logger, AssemblyGraph &graph) const;
+    };
+
+//    Reliability from the min-cost-flow multiplicities. Every vertex first gets the coverage filler's mark. Then a short
+//    vertex whose multiplicity is trusted (ShortVertexMultiplicities::trustedVertices with delta: on no cycle once the
+//    graph is split at long and unique vertices, or both change costs at least delta) becomes reliable with at least
+//    one copy and unreliable with none, and every long vertex with copies is reliable. Finally a suffix of a reliable
+//    vertex is made reliable, as the coverage filler does. The estimates must belong to the graph's current state.
+    class MultiplicityReliableFiller {
+    private:
+        const VertexCoverageReliableFiller &coverage_filler;
+        const LongVertexMultiplicities &longs;
+        const ShortVertexMultiplicities &shorts;
+        double delta;
+    public:
+        MultiplicityReliableFiller(const VertexCoverageReliableFiller &coverage_filler,
+                                   const LongVertexMultiplicities &longs, const ShortVertexMultiplicities &shorts,
+                                   double delta) :
+                coverage_filler(coverage_filler), longs(longs), shorts(shorts), delta(delta) {}
         size_t loggedRefill(logging::Logger &logger, AssemblyGraph &graph) const;
     };
 }

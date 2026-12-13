@@ -14,9 +14,11 @@ namespace ag {
 //        Picks the single alternative if there is only one, otherwise disambiguates by sequence
 //        similarity to the original (same rule tournament_correction.cpp uses for coverage-based
 //        alternatives, on the distances the search computed); keeps the original if the search found
-//        nothing or the tournament is inconclusive.
+//        nothing or the tournament is inconclusive. original_size is the length the divergence limit was taken for;
+//        candidates are compared without their last common_suffix letters.
         PartCorrection chooseAlternative(const GraphPath &original, std::vector<AlignedAlternative> &alternatives,
-                                         bool gave_up, size_t max_cost, const Tournament &tournament) {
+                                         bool gave_up, size_t max_cost, const Tournament &tournament,
+                                         size_t original_size, size_t common_suffix) {
             PartCorrection res{original, "", PartOutcome::no_alternative};
             res.max_cost = max_cost;
             res.alternatives = alternatives.size();
@@ -38,9 +40,12 @@ namespace ag {
             res.outcome = PartOutcome::single;
             res.message = "s";
             if (alternatives.size() > 1) {
-                winner = tournament.tournament(original.truncLen(), alternatives);
+                const Sequence seq = original.truncSeq();
+                VERIFY(seq.size() >= common_suffix);
+                winner = tournament.tournament(original_size, seq.Subseq(0, seq.size() - common_suffix), alternatives,
+                                               common_suffix);
                 if (winner == size_t(-1)) {
-                    res.outcome = res.best_cost >= tournament.maxDist(original.truncLen()) ?
+                    res.outcome = res.best_cost >= tournament.maxDist(original_size) ?
                                   PartOutcome::too_divergent : PartOutcome::ambiguous;
                     res.message = "";
                     return res;
@@ -61,7 +66,12 @@ namespace ag {
         bool gave_up = false;
         std::vector<AlignedAlternative> alternatives = FindAlignedBulgeAlternatives(
                 segment, max_cost, isTraversable, search_params, &gave_up);
-        return chooseAlternative(segment, alternatives, gave_up, max_cost, tournament);
+//        The segment and every alternative spell I + F or a suffix of F, so they share the last common_suffix letters
+//        of F; the tournament compares what is left, and measures divergence on the same length as the search.
+        size_t common_suffix = std::min(segment.getFinish().size(), segment.truncLen());
+        for (const AlignedAlternative &a: alternatives)
+            common_suffix = std::min(common_suffix, a.path.truncLen());
+        return chooseAlternative(segment, alternatives, gave_up, max_cost, tournament, inner_len, common_suffix);
     }
 
     PartCorrection ReliablePathCorrector::correctTip(const GraphPath &tip) {
@@ -69,6 +79,23 @@ namespace ag {
         bool gave_up = false;
         std::vector<AlignedAlternative> alternatives = FindAlignedTipAlternatives(
                 tip, max_cost, isTraversable, search_params, &gave_up);
-        return chooseAlternative(tip, alternatives, gave_up, max_cost, tournament);
+        PartCorrection res = chooseAlternative(tip, alternatives, gave_up, max_cost, tournament, tip.truncLen(), 0);
+        if (trimsDissimilarTips() &&
+            (res.outcome == PartOutcome::no_alternative || res.outcome == PartOutcome::too_divergent))
+            res.long_alternative = dissimilarWithLongAlternative(tip);
+        return res;
+    }
+
+    bool ReliablePathCorrector::dissimilarWithLongAlternative(const GraphPath &tip) const {
+        if (dissimilarity && dissimilarity->at(tip.truncLen()) > search_params.divergence.at(tip.truncLen())) {
+            AlignedSearchParams loose = search_params;
+            loose.divergence = *dissimilarity;
+            bool gave_up = false;
+            const std::vector<AlignedAlternative> similar = FindAlignedTipAlternatives(
+                    tip, dissimilarity->at(tip.truncLen()), isTraversable, loose, &gave_up);
+            if (gave_up || !similar.empty())
+                return false;
+        }
+        return HasLongAlternativeTip(tip, tip.truncLen(), isTraversable, search_params.max_steps);
     }
 }

@@ -34,6 +34,13 @@ void AlignedReadStorageFire::fireInvalidateRead(AlignedRead &read) {
     }
 }
 
+void AlignedReadStorageFire::fireBeforeReadCodesReset(logging::Logger &logger, size_t threads,
+                                                      const EdgeCodeFunction &new_code) {
+    for (AlignedReadStorageListener *listener: getListeners<AlignedReadStorageListener>()) {
+        listener->fireBeforeReadCodesReset(logger, threads, new_code);
+    }
+}
+
 void AlignedReadStorageFire::fireAppliedCorrections(size_t cnt) {
     for (AlignedReadStorageListener *listener: getListeners<AlignedReadStorageListener>()) {
         listener->fireAppliedCorrections(cnt);

@@ -329,8 +329,7 @@ TEST(ReadLoggerDeathTest, MoreThreadsThanBuilt) {
     std::experimental::filesystem::remove(log_file);
 }
 
-// Rerouting reads away and back leaves zero-count suffix entries behind; records clean them up once they make up a
-// third of the record (they used to pile up forever, as the cleanup was unreachable).
+// Rerouting reads away and back drops suffix counts to zero; records erase such entries at once.
 TEST(ReadCorrection, SuffixRecordsDropZeroEntries) {
     CorrectionFixture f(5);
     ag::AlignedReadStorage &reads = f.storage.getReads();
@@ -345,12 +344,32 @@ TEST(ReadCorrection, SuffixRecordsDropZeroEntries) {
             if (f.storage.getSuffixes().hasSuffixRecord(e)) {
                 const ag::SuffixRecord &rec = f.storage.getSuffixes().getSuffixRecord(e);
                 size_t zeros = 0;
-                for (const std::pair<Sequence, int> &p : rec)
+                for (const auto &p : rec)
                     if (p.second == 0)
                         zeros++;
-                EXPECT_LE(zeros, rec.getSuffixes().size() / 3 + 1) << "round " << round << " edge " << e.getId();
+                EXPECT_EQ(zeros, 0u) << "round " << round << " edge " << e.getId();
             }
         CheckAll(f.rdbg.dbg, reads, f.storage.getSuffixes(), "round " + std::to_string(round));
+    }
+}
+
+// A code reset refills the suffix records from the reads in the new codes (SuffixTracker::fireBeforeReadCodesReset).
+// After merging (long concatenated codes) and a reset, the records equal a tracker built from the reset reads, and
+// rerouting reads afterwards removes exactly the suffixes the refill stored.
+TEST(ReadCorrection, SuffixRecordsAfterCodeReset) {
+    for (uint32_t seed = 0; seed < 10; seed++) {
+        CorrectionFixture f(seed);
+        ag::AlignedReadStorage &reads = f.storage.getReads();
+        ag::MergeAllToEdges(QuietLogger(), 1, f.rdbg.dbg);
+        CheckAll(f.rdbg.dbg, reads, f.storage.getSuffixes(), "seed " + std::to_string(seed) + " before reset");
+        f.rdbg.dbg.resetEdgeCodes(QuietLogger(), 1);
+        CheckAll(f.rdbg.dbg, reads, f.storage.getSuffixes(), "seed " + std::to_string(seed) + " after reset");
+        reads.startReadCorrection();
+        for (ag::AlignedRead &read : reads)
+            if (read.valid() && !read.getPath().empty())
+                reads.rerouteRead(read, read.getPath().RC(), "after reset");
+        reads.applyCorrections(QuietLogger(), 1);
+        CheckAll(f.rdbg.dbg, reads, f.storage.getSuffixes(), "seed " + std::to_string(seed) + " rerouted after reset");
     }
 }
 

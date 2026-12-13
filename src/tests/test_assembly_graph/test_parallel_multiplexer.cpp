@@ -220,7 +220,7 @@ TEST(ParallelMultiplexer, ExtensionsCoverEveryNonSuffixEdge) {
 }
 
 namespace {
-//    The sequential Multiplexer with the same thresholds, driven as in RunMultiplexingAndCorrection.
+//    The sequential Multiplexer with the same thresholds, driven as in RunIterativeCorrection.
     void RunSequential(MultiplexFixture &f, spg::DecisionRule &rule, const std::string &ctx) {
         spg::Multiplexer multiplexer(*f.spg, f.storage.getReads(), rule, STEP);
         for (size_t threshold = STEP; threshold <= MAX_THRESHOLD; threshold += STEP) {

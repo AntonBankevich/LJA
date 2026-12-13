@@ -7,6 +7,7 @@
 #include "common/logging.hpp"
 #include "libcuckoo/cuckoohash_map.hh"
 #include <experimental/filesystem>
+#include <unordered_map>
 
 namespace ag {
 
@@ -15,27 +16,35 @@ namespace ag {
 //    merging operations change the equivalency.
 //    Invariants:
 //    Once equivalent->always equivalent.
-//    No negative values are stored in the table.
+//    Only positive counts are stored: an entry is erased when its count drops to zero.
+//    Suffixes live in a vector of (suffix, count): operations during multiplexing copy, cut and move whole records,
+//    which a vector does in one allocation. Bulk building (fillFromStorage, refilling at a code reset) collects into a hash
+//    map, so that each suffix is found in constant time, and converts it to the vector at the end; there every suffix
+//    is stored once.
 //    Queries to equivalent sequences have non-decreasing length
-//    If a sequence has non-zero multiplicity, it represents a valid path in the graph.
+//    Every stored sequence represents a valid path in the graph.
 //    However the last edge may have incomplete code in the sequence.
-//    No such guarantee is given for sequences of multiplicity 0.
-//TODO: iterate only through sequences of non-zero multiplicity to encapsulate this invariant
 //TODO: store pairs of NuclDeck iterators instead of seqences and make sure they stay alive. This uses a bit less memory and small object generation, less synchronization
     struct SuffixRecord {
         friend SuffixTracker;
     private:
         typedef std::vector<std::pair<Sequence, int>> Storage;
+        typedef std::unordered_map<Sequence, int> BuildStorage;
         typedef Storage::const_iterator const_iterator;
         typedef Storage::iterator iterator;
         EdgeId eid;
         Storage paths;
-        size_t zero_cnt = 0;
+//        Non-null only between startBuilding and finishBuilding; then it holds all of the record's suffixes and paths
+//        is empty.
+        std::unique_ptr<BuildStorage> building;
         size_t max_suffix_len;
+
+//        Moves the suffixes into a hash map; changes go there until finishBuilding moves them back.
+        void startBuilding();
+        void finishBuilding();
 
         void lock() const { eid->getStart().lock(); }
         void unlock() const { eid->getStart().unlock(); }
-        void updateZero(size_t old_val, size_t new_val);
 //        Adds diff to the count of seq; a removal (diff < 0) must find seq stored exactly, with enough count.
         void lockFreeChangePathCnt(const Sequence &seq, int diff);
         void changePathCnt(const Sequence &seq, int diff);
@@ -43,9 +52,7 @@ namespace ag {
         void directAddPath(const Sequence &seq, size_t cnt);
         void clear();
 
-        void removeZero();
         size_t countStartsWith(const Sequence &seq) const;
-        void resetCodes(Vertex &start);
     public:
         explicit SuffixRecord(Edge &edge, size_t max_suffix_len) : eid(edge.getId()), max_suffix_len(max_suffix_len) {}
         SuffixRecord(const SuffixRecord &) = delete;
@@ -100,6 +107,14 @@ namespace ag {
         void processRead(const AlignedRead &read, int diff) {
             processPath(read.getPath(), read.getSuffixFEnd(), read.getSuffixREnd(), diff);
         }
+//        Adds the suffixes of both directions of path as they will be after a code reset: the path is walked with the
+//        graph's current codes, the suffixes are cut from the codes new_code gives, up to the end of the path.
+        void processNewCodes(const GraphPath &path, const EdgeCodeFunction &new_code);
+//        One direction: the path's edges in order.
+        void processNewCodes(const std::vector<Edge *> &edges, const EdgeCodeFunction &new_code);
+        std::vector<SuffixRecord *> allRecords();
+//        Calls add on every read with a non-empty path, in parallel, with every record collecting into its hash map.
+        void build(size_t threads, const std::function<void(const AlignedRead &)> &add);
 //        The edge's record, nullptr if it has none (one lookup).
         SuffixRecord *findRecord(const Edge &edge) const {
             SuffixRecord *res = nullptr;
@@ -157,6 +172,8 @@ namespace ag {
 
         void fireDeleteEdge(Edge &edge) override;
         void fireReplacePath(const PathReplacement &replacement) override;
+//        Codes are unchanged, so each record moves whole to the edge replacing its edge.
+        void fireCutVertex(const VertexCut &cut) override;
 //        Every edge that holdsRecord has a record.
         bool checkConsistency(std::ostream &os) override;
 //        Only for supregraph edges (e.g. from ExtendAdjacent): converting a DBG (untyped edges) with a tracker attached is
@@ -168,7 +185,11 @@ namespace ag {
                                          const AlignmentForm &left_al, const AlignmentForm &right_al) override;
         void fireSplitEdge(Edge &edge, const RAGraphPath &split) override;
 
-        void fireResetEdgeCodes(logging::Logger &logger, size_t threads, AssemblyGraph &graph) override;
+//        The one reaction that goes through the reads one by one: a code reset rewrites every suffix, so the records are
+//        emptied (back to the full max_len) and refilled from all reads' paths, each walked once with its suffixes
+//        cut from one sequence of new codes. Rewriting each stored suffix on its own instead walks every read once per
+//        edge it passes. Fired before the reads' paths and the graph change their codes.
+        void fireBeforeReadCodesReset(logging::Logger &logger, size_t threads, const EdgeCodeFunction &new_code) override;
 //        This methods works only for infinite extension holding. Need to rewrite to holding info in edges
         void fireResolveVertex(Vertex &core, const VertexResolutionResult &resolution) override;;
     };

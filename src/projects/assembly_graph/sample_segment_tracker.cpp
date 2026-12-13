@@ -1,5 +1,10 @@
 #include "sample_segment_tracker.hpp"
 #include "assembly_graph.hpp"
+#include "common/id_index.hpp"
+#include <algorithm>
+#include <fstream>
+#include <iomanip>
+#include <limits>
 
 using namespace ag;
 
@@ -54,6 +59,40 @@ void SampleSegmentTracker::fireReplacePath(const PathReplacement &rep) {
         dominant.coverage_info.addKpomerChunk(0, dominant.size(), 0, k, 0.0);
 }
 
+void SampleSegmentTracker::fireCutVertex(const VertexCut &cut) {
+    const size_t k = getGraph().getK();
+    CoverageSamples &old_info = cut.oldVertex().coverage_info;
+    CoverageSamples &info = cut.newVertex().coverage_info;
+    VERIFY(info.empty());
+    const size_t from = cut.startCut();
+    const size_t to = cut.oldVertex().size() - cut.endCut();
+    double weight = 0;
+    for (CoverageSamples::SampleView s : old_info.getSamples()) {
+        const bool kpomer = s.sample.type == CoverageSamples::SampleType::kpomer;
+        if (s.start() >= from && s.finish() <= to) {
+            info.samples.push_back(CoverageSamples::Sample(s.start() - from, s.finish() - from, s.sample.raw_support,
+                                                           s.sample.type));
+            weight += kpomer ? double(s.size() - k) : 1.0;
+            continue;
+        }
+//        A kpomer chunk reaching into the cut keeps its (k+1)-mers inside the kept part. Its support counts reads
+//        covering its (k+1)-mers, which all lie in the kept part, so the support stays with the trimmed chunk.
+        const size_t left = std::max(s.start(), from);
+        const size_t right = std::min(s.finish(), to);
+        if (kpomer && right >= left + k + 1) {
+            info.samples.push_back(CoverageSamples::Sample(left - from, right - from, s.sample.raw_support,
+                                                           s.sample.type));
+            weight += double(right - left - k);
+        } else {
+            VERIFY_MSG(s.sample.raw_support == 0, "A read reaches the cut part of a vertex");
+        }
+    }
+//    The dropped segments have no support, so the totals carry over.
+    info.weight = weight;
+    info.support = old_info.support;
+    info.raw_support = old_info.raw_support;
+}
+
 void SampleSegmentTracker::fireMergePathToEdge(const RAGraphPath &path, Edge &new_edge) {
     for (Vertex &v : path.innerVertices())
         VERIFY(v.coverage_info.empty());
@@ -105,4 +144,46 @@ bool SampleSegmentTracker::checkConsistency(std::ostream &os) {
     if (errors > 0)
         os << "Sample segment inconsistency: " << errors << " violation(s) found" << std::endl;
     return errors == 0;
+}
+
+//    One line per vertex with samples: id weight support raw_support n, then start finish raw_support type of each sample.
+void SampleSegmentTracker::save(const std::experimental::filesystem::path &file) {
+    std::ofstream os(file);
+    os << std::setprecision(std::numeric_limits<double>::max_digits10);
+    for (Vertex &v : getGraph().vertices()) {
+        CoverageSamples &info = v.coverage_info;
+        if (info.empty() && info.weight == 0 && info.support == 0 && info.raw_support == 0)
+            continue;
+        os << v.getInnerId() << " " << info.weight << " " << info.support << " " << info.raw_support << " "
+           << info.samples.calculateSize();
+        for (CoverageSamples::SampleView s : info.getSamples())
+            os << " " << s.start() << " " << s.finish() << " " << s.sample.raw_support << " "
+               << (s.sample.type == CoverageSamples::SampleType::kpomer ? 'k' : 'r');
+        os << "\n";
+    }
+    os.close();
+}
+
+void SampleSegmentTracker::load(const std::experimental::filesystem::path &file) {
+    AssemblyGraph &graph = getGraph();
+    IdIndex<Vertex> index(graph.vertices().begin(), graph.vertices().end());
+    std::ifstream is(file);
+    VERIFY_MSG(is.good(), "Can not open sample segment file " + file.string());
+    Vertex::id_type id;
+    while (is >> id) {
+        CoverageSamples &info = index.getById(id).coverage_info;
+        VERIFY(info.empty());
+        size_t n;
+        is >> info.weight >> info.support >> info.raw_support >> n;
+        for (size_t i = 0; i < n; i++) {
+            size_t start, finish, raw_support;
+            char type;
+            is >> start >> finish >> raw_support >> type;
+            VERIFY(type == 'k' || type == 'r');
+            info.samples.push_back(CoverageSamples::Sample(start, finish, raw_support,
+                    type == 'k' ? CoverageSamples::SampleType::kpomer : CoverageSamples::SampleType::resolution));
+        }
+    }
+    VERIFY_MSG(is.eof(), "Malformed sample segment file " + file.string());
+    is.close();
 }

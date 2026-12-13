@@ -198,6 +198,13 @@ namespace ag {
                 Vertex &vto = *vmap[to];
                 VERIFY(overlap <= vfrom.size() && overlap <= vto.size());
                 Edge &edge = res.addEdge(vfrom, vto, vto.getSeq().Subseq(overlap),vfrom.rc().getSeq().Subseq(overlap), eids.fId, eids.rcId);
+                for (size_t i = 7; i < fields.size(); i++) {
+                    if (startsWith(fields[i], "VT:A:") && fields[i].size() == 6) {
+                        VirtualType type = ParseVirtualTypeTag(fields[i][5]);
+                        if (type != VirtualType::unset)
+                            edge.setVirtualType(type);
+                    }
+                }
             }
         }
         is.close();

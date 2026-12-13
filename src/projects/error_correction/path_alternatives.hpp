@@ -25,6 +25,13 @@ namespace ag {
     std::vector<GraphPath> FindAlternativeTips(const GraphPath &path, size_t max_diff,
                                                 const std::function<bool(const Edge &)> &isTraversable);
 
+//    Whether the graph offers tip a long alternative: a route from tip.getStart() that leaves tip at one of its vertices
+//    (tip itself and its extensions do not count) and spells at least min_length letters (the truncated parts of its
+//    edges, tip's shared prefix included), following only edges allowed by isTraversable. False if the search gives up
+//    after max_steps edges.
+    bool HasLongAlternativeTip(const GraphPath &tip, size_t min_length,
+                               const std::function<bool(const Edge &)> &isTraversable, size_t max_steps);
+
 //    An alternative found by FindAlignedTipAlternatives / FindAlignedBulgeAlternatives and the edit distance of its
 //    truncSeq() to the original's.
     struct AlignedAlternative {
@@ -97,9 +104,13 @@ namespace ag {
 //        Index of the winner among candidates, or size_t(-1) if there is none.
         size_t tournament(const Sequence &original, const std::vector<Sequence> &candidates) const;
 
-//        The same for alternatives found by the aligned searches: their costs are used as the distances to the
-//        original (of size original_size); only the distances between the winner and the others are computed.
-        size_t tournament(size_t original_size, const std::vector<AlignedAlternative> &alternatives) const;
+//        The same for alternatives found by the aligned searches, compared on their truncSeqs without the last
+//        common_suffix letters (for bulges: the end of the finish they all spell) to original, the original's truncSeq
+//        without the same letters. The distances are recomputed: the search costs only bound them from above (its band
+//        drops alignments), and the tournament relies on the triangle inequality. The divergence limit is taken for
+//        original_size, the length the search measured divergence on.
+        size_t tournament(size_t original_size, const Sequence &original,
+                          const std::vector<AlignedAlternative> &alternatives, size_t common_suffix = 0) const;
 
 //        Candidates at this distance from an original of this size or farther never win.
         size_t maxDist(size_t original_size) const;
