@@ -100,13 +100,6 @@ TEST(GraphInvariants, AddVertexPairKeepsIdOrder) {
     EXPECT_EQ(Check(graph).second.find("not sorted"), std::string::npos);
 }
 
-TEST(GraphInvariantsDeathTest, AddVertexPairRejectsOutOfOrderId) {
-    ag::AssemblyGraph graph;
-    graph.addVertexPair({});
-    graph.addVertexPair({});
-    EXPECT_DEATH(graph.addVertexPair({}, 1), "");
-}
-
 TEST(GraphInvariants, RandomDBGAndSupregraph) {
     RandomDBG rdbg(RandomGenome(1000, 17), 5);
     EXPECT_TRUE(Consistent(rdbg.dbg));

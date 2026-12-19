@@ -60,6 +60,26 @@ namespace ag {
         double increaseCost(size_t long_arc, double max_cost) const;
         double decreaseCost(size_t long_arc, double max_cost) const;
 
+//        How unitChangeCost found its answer.
+        enum class CostRoute {
+            hub,       // a cycle through S or T, read from the index
+            block,     // a cycle avoiding S and T, searched inside the arc's block
+            fallback   // the index could not settle it: changeCost
+        };
+//        Precomputes, after solve(), what unitChangeCost reads: shortest residual paths (reduced costs) from every node to
+//        S and to T and from S and from T, and the 2-edge-connected blocks of the network without S and T, where the
+//        units of a long arc count as one edge.
+        void indexChangeCosts();
+//        changeCost(long_arc, increase ? 1 : -1, max_cost), thread-safe after indexChangeCosts(). The cheapest residual
+//        cycle through the arc's unit either passes through S or T, and then costs the unit plus the cheapest path to a
+//        hub, between hubs and back, all read from the index; or it avoids them, and then stays inside the arc's
+//        2-edge-connected block: nothing to search if the arc is a bridge, else a search confined to the block. The
+//        paths of the index may use the arc's own units; then paths around them are bounded through the node's
+//        neighbours, and changeCost answers if the bounds do not settle the cost.
+        double unitChangeCost(size_t long_arc, bool increase, double max_cost, CostRoute *route = nullptr) const;
+//        Nodes in the largest 2-edge-connected block, after indexChangeCosts().
+        size_t largestBlock() const {return largest_block;}
+
     private:
         struct Arc {
             size_t from;
@@ -79,8 +99,39 @@ namespace ag {
             std::vector<size_t> increments;  // unit arcs above the minimum; non-decreasing costs
         };
 
+//        Shortest residual paths between one hub (S or T) and every node, a tree rooted at the hub. For paths to the hub,
+//        arc[x] is the first arc of the path from x; for paths from the hub, the last arc of the path into x. NO_ARC at
+//        the hub and unreached nodes. enter/leave are the preorder interval of x's subtree, the nodes whose path passes x.
+        struct HubPaths {
+            std::vector<int64_t> dist;
+            std::vector<size_t> arc;
+            std::vector<size_t> enter;
+            std::vector<size_t> leave;
+
+            bool inSubtree(size_t node, size_t root) const {
+                return enter[root] <= enter[node] && leave[node] <= leave[root];
+            }
+        };
+//        Shortest path between a node and a hub avoiding the units of one long arc: achievable is the cost of such a
+//        path (FAR if none was found), lower a lower bound on it; equal when it is exact.
+        struct EndDistance {
+            int64_t achievable;
+            int64_t lower;
+        };
+        static constexpr int64_t FAR = std::numeric_limits<int64_t>::max() / 4;
+        static constexpr size_t NO_BLOCK = size_t(-1);
+
         size_t addArc(size_t from, size_t to, int64_t lower, int64_t upper, int64_t cost, size_t owner);
         int64_t scaled(double cost) const;
+        int64_t reducedCost(size_t arc) const;
+//        The cheapest unit of the long arc to add (an empty one) or remove (a full one) by reduced cost; NO_ARC if none.
+        size_t changeUnit(size_t long_arc, bool increase) const;
+        HubPaths hubPaths(size_t hub, bool towards) const;
+//        EndDistance from node to the hub (towards) or from the hub into node, without the long arc's units.
+        EndDistance endDistance(const HubPaths &paths, bool towards, size_t node, size_t long_arc) const;
+//        Shortest residual path from source to target through nodes of source's block, without the long arc's units and
+//        no longer than max_dist; FAR if there is none.
+        int64_t blockDistance(size_t long_arc, size_t source, size_t target, int64_t max_dist) const;
 
         double cost_scale;
         size_t node_count = 2;  // 0 = S, 1 = T
@@ -93,5 +144,14 @@ namespace ag {
 //        node -> (arc, forward) for every arc at node, both directions; built by solve()
         std::vector<std::vector<std::pair<size_t, bool>>> adjacency;
         bool solved = false;
+//        Built by indexChangeCosts(); hubs are indexed 0 = S, 1 = T.
+        bool indexed = false;
+        HubPaths to_hub[2];
+        HubPaths from_hub[2];
+        int64_t between[2][2] = {{0, 0}, {0, 0}};
+        std::vector<size_t> between_owners[2][2];  // long arcs with units on the path from one hub to the other, sorted
+        std::vector<size_t> block;                 // node -> 2-edge-connected block, NO_BLOCK for S and T
+        std::vector<bool> bridge;                  // per long arc
+        size_t largest_block = 0;
     };
 }

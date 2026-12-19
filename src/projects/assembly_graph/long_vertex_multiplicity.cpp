@@ -393,6 +393,8 @@ namespace {
             }
             double cov = v.getSPGCoverage();
             double expected = cov / model.unit_coverage;
+            if (v.size() >= params.min_likely_unique && expected < params.likely_unique_max_expected)
+                return {0};
             size_t size = std::min(params.max_multiplicity, size_t(std::ceil(1.5 * expected)) + 3);
             for (size_t m = 1; m <= size; m++)
                 costs.push_back(model.cost(cov, double(v.size()), m));
@@ -605,6 +607,7 @@ namespace {
         for (const auto &[key, node] : port_nodes)
             node_vertex[node] = key.first;
         std::vector<std::pair<size_t, bool>> end_arcs;  // (arc, at a dead end)
+        std::unordered_map<const Vertex *, std::pair<size_t, size_t>> break_arcs;  // long vertex -> (start, end) arc
         for (size_t x = 0; x < gadget.kinds.size(); x++) {
             if (!gadget.alive[x] || !(IsPortSink(gadget.kinds[x]) || IsPortSource(gadget.kinds[x])))
                 continue;
@@ -618,11 +621,15 @@ namespace {
                 bool hanging = gadget.kinds[x] == NodeKind::long_in && v.inDeg() == 0;
                 double cost = hanging ? 0 : dead ? ctx.endCost(length) : ctx.params.break_cost;
                 end_arcs.emplace_back(network.addStart(net_node[x], cost), dead);
+                if (gadget.kinds[x] == NodeKind::long_in && !hanging && !dead)
+                    break_arcs.emplace(&v, std::make_pair(size_t(-1), size_t(-1))).first->second.first = end_arcs.back().first;
             } else {
                 bool dead = !to_port_sink[x];
                 bool hanging = gadget.kinds[x] == NodeKind::long_out && v.outDeg() == 0;
                 double cost = hanging ? 0 : dead ? ctx.endCost(length) : ctx.params.break_cost;
                 end_arcs.emplace_back(network.addEnd(net_node[x], cost), dead);
+                if (gadget.kinds[x] == NodeKind::long_out && !hanging && !dead)
+                    break_arcs.emplace(&v, std::make_pair(size_t(-1), size_t(-1))).first->second.second = end_arcs.back().first;
             }
         }
         std::vector<size_t> dead_end_arcs(dead_ends.size(), size_t(-1));
@@ -666,6 +673,13 @@ namespace {
             est.expected = v.hasCoverageInfo() ? v.getSPGCoverage() / ctx.model.unit_coverage : -1;
             est.level = region.level;
             est.threshold = threshold;
+            auto breaks = break_arcs.find(&v);
+            if (breaks != break_arcs.end()) {
+                if (breaks->second.first != size_t(-1))
+                    est.break_starts = network.flow(breaks->second.first);
+                if (breaks->second.second != size_t(-1))
+                    est.break_ends = network.flow(breaks->second.second);
+            }
             res.estimates.emplace_back(&v, est);
         }
         if (last_level)
@@ -895,8 +909,11 @@ LongVertexMultiplicities LongVertexMultiplicities::Estimate(logging::Logger &log
             RegionResult &r = results[i];
             for (const auto &[v, est] : r.estimates) {
                 res.estimates[v] = est;
-                if (current[i].mirrored)
-                    res.estimates[&v->rc()] = est;
+                if (current[i].mirrored) {
+                    MultiplicityEstimate mirrored = est;
+                    std::swap(mirrored.break_starts, mirrored.break_ends);
+                    res.estimates[&v->rc()] = mirrored;
+                }
             }
 //            A later level judges a dead end inside a smaller problem: it replaces the earlier judgement.
             for (const auto &[key, est] : r.dead_ends) {
@@ -1064,15 +1081,20 @@ void LongVertexMultiplicities::printDeadEnds(const std::experimental::filesystem
 
 VertexInfo LongVertexMultiplicities::vertexInfo(const ReferenceCounter &reference) const {
     const std::unordered_map<const Vertex *, MultiplicityEstimate> *map = &estimates;
-    const std::map<std::pair<const Vertex *, bool>, DeadEndEstimate> *ends = &dead_ends;
-    return VertexInfo::Labeler([map, ends, reference](const Vertex &v) -> std::string {
-        std::string res;
+    return VertexInfo::Labeler([map, reference](const Vertex &v) -> std::string {
         auto it = map->find(&v);
-        if (it != map->end()) {
-            const MultiplicityEstimate &est = it->second;
-            res = "Mult:" + std::to_string(est.multiplicity) + " (+" + CostStr(est.increase_cost) + "/-" +
-                  CostStr(est.decrease_cost) + ")" + ReferenceLabel(reference, v);
-        }
+        if (it == map->end())
+            return "";
+        const MultiplicityEstimate &est = it->second;
+        return "Mult:" + std::to_string(est.multiplicity) + " (+" + CostStr(est.increase_cost) + "/-" +
+               CostStr(est.decrease_cost) + ")" + ReferenceLabel(reference, v);
+    }) + deadEndInfo();
+}
+
+VertexInfo LongVertexMultiplicities::deadEndInfo() const {
+    const std::map<std::pair<const Vertex *, bool>, DeadEndEstimate> *ends = &dead_ends;
+    return VertexInfo::Labeler([ends](const Vertex &v) -> std::string {
+        std::string res;
         for (bool forward : {false, true}) {
             auto end = ends->find({&v, forward});
             if (end == ends->end())
@@ -1083,5 +1105,15 @@ VertexInfo LongVertexMultiplicities::vertexInfo(const ReferenceCounter &referenc
             res += (res.empty() ? "" : "\\n") + os.str();
         }
         return res;
+    });
+}
+
+VertexInfo LongVertexMultiplicities::RecordInfo(const ReferenceCounter &reference) {
+    return VertexInfo::Labeler([reference](const Vertex &v) -> std::string {
+        const std::string label = MultiplicityLabel(v);
+        return label.empty() ? label : label + ReferenceLabel(reference, v);
+    }) + VertexInfo::Colorer([](const Vertex &v) -> std::string {
+        const MultiplicityRecord *rec = GetMultiplicity(v);
+        return rec != nullptr && rec->conflicted() ? "red" : "";
     });
 }

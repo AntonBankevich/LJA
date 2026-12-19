@@ -57,7 +57,8 @@ spg::ConstructSupregraphFromDBG(logging::Logger &logger, size_t threads, size_t 
 spg::SupregraphFromRawInput
 spg::ConstructSupregraphFromRawInput(logging::Logger &logger, size_t threads, const std::experimental::filesystem::path &dir,
                                      size_t k, size_t w, const io::Library &graph_gfa, const io::Library &reads_files,
-                                     const io::Library &extra_reads_files, const io::Library &paths, bool debug) {
+                                     const io::Library &extra_reads_files, const io::Library &paths,
+                                     const io::Library &reference, bool debug) {
     hashing::RollingHash hasher(k, 239);
     logger.info() << "Loading graph" << std::endl;
     dbg::SparseDBG dbg = graph_gfa.empty() ? DBGPipeline(logger, hasher, w, reads_files, dir, threads) :
@@ -82,7 +83,7 @@ spg::ConstructSupregraphFromRawInput(logging::Logger &logger, size_t threads, co
     if (debug) {
 //        Must run before disableHashing(): KmerIndex needs dbg's own k-mer hashing, which only exists
 //        while the graph is still a plain DBG (uniform k-mer vertices), not after SPG conversion.
-        PrepareDLLPathTracker(logger, threads, dbg, w, paths, path_storage);
+        PrepareDLLPathTracker(logger, threads, dbg, w, paths, reference, path_storage);
         path_storage.startLogging(logger.trace());
     } else {
         path_storage.detach();
@@ -103,7 +104,8 @@ spg::RunMultiplexing(logging::Logger &logger, size_t threads, const std::experim
         k += 1;
     }
     auto [spg, dbg_storage, dll_tracker] = ConstructSupregraphFromRawInput(logger, threads, dir, k, w, graph_gfa,
-                                                                            reads_files, extra_reads_files, paths, debug);
+                                                                            reads_files, extra_reads_files, paths, {},
+                                                                            debug);
 //    Built only now, after every edge has been converted: see ConstructSupregraphFromDBG's doc comment
 //    for why CoverageTracker/UniqueVertexStorage can't be built any earlier. vertex_tracker/
 //    modificationLogger attach here too (rather than to the pre-conversion dbg, like path_storage does
@@ -124,10 +126,8 @@ spg::RunMultiplexing(logging::Logger &logger, size_t threads, const std::experim
     std::experimental::filesystem::path figs = dir/ "figs";
     recreate_dir(figs);
     printer.printDot(figs / "supregraph_initial.dot", spg);
-    if (debug) {
+    if (debug)
         dll_tracker.print(logger.debug());
-        dll_tracker.startDrawing(dir / "path_tracking", printer);
-    }
     dbg_storage.trackSuffixes(logger, threads, spg, 0, 10000000);
     logger.info() << "Multiplexing" << std::endl;
 //    ChainRule rule(path_index, 4000);

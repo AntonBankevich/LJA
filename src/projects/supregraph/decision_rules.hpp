@@ -26,8 +26,10 @@ namespace spg {
 //        VertexResolutionResult::hangingVertices) if that vertex is bad, i.e. has coverage below detach_coverage. 0: no
 //        edge is ever detached.
         double detach_coverage;
+        bool multiplicity_unique = false;
         ag::EdgeId getUniqueDisconnectedInc(const VertexResolutionPlan &plan);
         bool detachable(const ag::Vertex &far) const;
+        bool isUnique(const ag::Vertex &v) const;
     public:
         AndreyRule(const AndreyRule &other) = delete;
         explicit AndreyRule(ag::SuffixTracker &suffixes, const spg::UniqueVertexStorage &unique_storage,
@@ -35,7 +37,13 @@ namespace spg {
                 suffixes(&suffixes), unique_storage(&unique_storage), detach_coverage(detach_coverage) {}
 
         void loopHeuristic(VertexResolutionPlan &res) const;
+//        If every connected in-edge of the plan starts at a unique vertex and exactly one in-edge is unconnected, and the
+//        same holds for the out-edges, the two unconnected edges are paired. Unique: in UniqueVertexStorage or, with
+//        useMultiplicityUnique, with a multiplicity record (MultiplicityTracker) of one copy and no conflict; then the
+//        far vertices of the unconnected edges must not have a record of no copies.
         void uniqueHeuristic(VertexResolutionPlan &res);
+//        Lets uniqueHeuristic believe the multiplicity estimates (see there); off by default.
+        void useMultiplicityUnique(bool use) {multiplicity_unique = use;}
         void noChoiceHeuristic(VertexResolutionPlan &res);
 
         VertexResolutionPlan judgeNontrivial(ag::Vertex &v) override;

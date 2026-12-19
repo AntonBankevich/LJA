@@ -227,6 +227,13 @@ namespace ag {
         std::string placesOf(const Vertex &v) const;
     };
 
+//    The strings printDot writes for one vertex or edge.
+    struct DotAttributes {
+        std::string label;
+        std::string color;
+        std::string tooltip;
+    };
+
     class Printer {
     private:
         VertexInfo vertexInfo = VertexInfo::EmptyObjInfo();
@@ -278,6 +285,10 @@ namespace ag {
             return *this;
         }
 
+//        Label (the sequence for vertices shorter than 10), colour and tooltip as printDot writes them.
+        DotAttributes vertexAttributes(Vertex &v) const;
+        DotAttributes edgeAttributes(Edge &edge) const;
+
         void printDot(std::ostream &os, const ag::Component &component) const {
             os << "digraph {\nnodesep = 0.5;\n";
             for (const auto &place : places.getTitles())
@@ -292,27 +303,23 @@ namespace ag {
             }
             for (VertexId VertexId: extended) {
                 Vertex &v = *VertexId;
-                std::string label = v.size() < 10 ? v.getSeq().str() : join("\\n", vertexInfo.get_label_info(v));
-                std::string color = join(":", vertexInfo.get_color_info(v));
-                std::string tooltip = join(" : ", vertexInfo.get_tooltip_info(v));
+                const DotAttributes a = vertexAttributes(v);
                 os << VertexId.innerId();
                 os << " [";
-                os << "label=\"" + label + "\" ";
-                os << "tooltip=\"" + tooltip + "\" ";
+                os << "label=\"" + a.label + "\" ";
+                os << "tooltip=\"" + a.tooltip + "\" ";
                 const std::string in_places = places.placesOf(v);
                 if (!in_places.empty())
                     os << "places=\"" << in_places << "\" ";
-                os << "style=filled fillcolor=\"" << (component.covers(v) ? color : "yellow") << "\"]\n";
+                os << "style=filled fillcolor=\"" << (component.covers(v) ? a.color : "yellow") << "\"]\n";
             }
             for (Edge &edge: component.edges()) {
-                std::string label = join(" : ", edgeInfo.get_label_info(edge));
-                std::string color = join(":", edgeInfo.get_color_info(edge));
-                std::string tooltip = join(" : ", edgeInfo.get_tooltip_info(edge));
+                const DotAttributes a = edgeAttributes(edge);
                 os << "\"" << edge.getStart().getInnerId() << "\" -> \"" << edge.getFinish().getInnerId() << "\" ";
                 os << "[";
-                if (!label.empty()) os << "label=\"" + label + "\" ";
-                if (!color.empty()) os << "color= \"" + color + "\" ";
-                if (!tooltip.empty()) os << "labeltooltip=\"" + tooltip + "\"";
+                if (!a.label.empty()) os << "label=\"" + a.label + "\" ";
+                if (!a.color.empty()) os << "color= \"" + a.color + "\" ";
+                if (!a.tooltip.empty()) os << "labeltooltip=\"" + a.tooltip + "\"";
                 os << "]\n";
             }
             os << "}\n";

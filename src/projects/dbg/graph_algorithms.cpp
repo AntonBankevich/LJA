@@ -375,14 +375,23 @@ namespace dbg {
         std::vector<std::tuple<Vertex::id_type, KWH>> vertices_list = vertices.collectUnique();
         SparseDBG res(hasher);
         KmerIndex index(res);
+//        Saved ids go through a loading bucket, which sorts the vertices once at the release.
+        ag::LoadingVertexBucket bucket(1);
+        if (!discard_ids)
+            res.fillBucket(bucket);
         for(std::tuple<Vertex::id_type, KWH> &vrec : vertices_list) {
-            Vertex::id_type vid = discard_ids ? 0 : std::get<0>(vrec);
             KWH kwh = std::get<1>(vrec);
             if(!index.containsVertex(kwh.hash())) {
-                Vertex &newv = res.addKmerVertex(kwh, vid);
-                index.addVertex(newv);
+                if (discard_ids) {
+                    index.addVertex(res.addKmerVertex(kwh));
+                } else {
+                    ag::VertexBucket::Subbucket sub = bucket.single(std::get<0>(vrec));
+                    index.addVertex(res.addKmerVertex(kwh, sub));
+                }
             }
         }
+        if (!discard_ids)
+            bucket.release(threads);
         std::vector<std::tuple<Sequence, Edge::id_type, Edge::id_type, KWH, KWH>> edge_list = edges.collect();
 #pragma omp parallel for schedule(dynamic) shared(edges, res, index)
         for(size_t i = 0; i < edge_list.size(); i++) {

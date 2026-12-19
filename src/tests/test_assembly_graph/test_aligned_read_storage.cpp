@@ -747,6 +747,57 @@ TEST(AlignedReadStorageTest, ExtendSelfRCVertexBothWays) {
     EXPECT_TRUE(graph.checkConsistency(std::cerr));
 }
 
+// The self-rc x of the previous test whose core w is self-rc too (Plecotus auritus, palindromic repeat): the path
+// w -> x -> w starts and ends at w and becomes w -> v -> w. Reads around and through the loop, samples, codes and suffix
+// records follow.
+TEST(AlignedReadStorageTest, ExtendSelfRCVertexOfSelfRCCore) {
+    ag::AssemblyGraph graph(3);
+    ag::Vertex &x = graph.addVertex(Sequence("ACGT"));
+    ag::Vertex &w = graph.addVertex(Sequence("CGTACG"));
+    ag::Vertex &z = graph.addVertex(Sequence("TTCGTA"));
+    ASSERT_EQ(x, x.rc());
+    ASSERT_EQ(w, w.rc());
+    ag::Edge &xw = graph.addEdge(x, w, Sequence("ACGTACG"));
+    xw.setVirtualType(ag::VirtualType::suffix);
+    ag::Edge &zw = graph.addEdge(z, w, Sequence("TTCGTACG"));
+    zw.setVirtualType(ag::VirtualType::suffix);
+    ag::Edge &wx = xw.rc();
+    ASSERT_EQ(wx.getStart(), w);
+    ASSERT_EQ(wx.getFinish(), x);
+    x.coverage_info.addResolutionSample(1, 3, 1, 1); // CG, its own mirror
+    w.coverage_info.addResolutionSample(2, 4, 1, 1); // TA, its own mirror
+    AddSample(z, 0, 2); // TT
+    std::vector<ag::AlignedRead> reads;
+    reads.emplace_back("loop", MakePath({&wx, &xw}));
+    reads.emplace_back("through", MakePath({&zw, &wx, &xw, &zw.rc()}));
+    reads.emplace_back("starts", MakePath({&xw}, 1, 0));
+    reads.emplace_back("sub", ag::GraphPath(x, 1, 1));
+    ag::AlignedReadStorage storage(graph, std::move(reads));
+    ag::SuffixTracker tracker(storage, graph, 0, 1000);
+    tracker.fillFromStorage(QuietLogger(), 1);
+    ASSERT_TRUE(storage.checkConsistency(std::cerr));
+    ASSERT_TRUE(graph.checkConsistency(std::cerr));
+    std::map<std::string, std::string> before = SeqsById(storage);
+
+    ag::Vertex &v = graph.extendVertexLockFree(xw);
+    graph.removeMarked();
+
+    EXPECT_EQ(v.getSeq().str(), "CGTACGTACG");
+    EXPECT_EQ(v, v.rc());
+    EXPECT_EQ(v.outDeg(), 1u);
+    EXPECT_EQ(v.front().getFinish(), w);
+    EXPECT_TRUE(v.front().isSuffix());
+    EXPECT_TRUE(v.incFront().isPrefix());
+    EXPECT_EQ(w.outDeg(), 2u);
+    EXPECT_FALSE(v.coverage_info.empty());
+    EXPECT_EQ(SeqsById(storage), before);
+    EXPECT_EQ(ReadById(storage, "starts").getPath().getStart(), v);
+    EXPECT_TRUE(ReadById(storage, "sub").getPath().empty());
+    EXPECT_EQ(ReadById(storage, "sub").getPath().getStart(), v);
+    EXPECT_TRUE(storage.checkConsistency(std::cerr));
+    EXPECT_TRUE(graph.checkConsistency(std::cerr));
+}
+
 // A flip also handles core's subreads and a read ending at core: in the mirrored call the path's start core.rc() is
 // replaced, and the read's rc, which ends at the surviving u.rc() = D, becomes a subread of it together with the read.
 TEST(AlignedReadStorageTest, FlipMovesSubreadsAndReadsEndingAtCore) {

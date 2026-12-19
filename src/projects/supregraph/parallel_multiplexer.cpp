@@ -158,7 +158,8 @@ void ParallelMultiplexer::extendNeighbours(logging::Logger &logger, size_t threa
         touched[i] = ClosedNeighbourhood(*extensions[i].vertex);
     const std::vector<std::vector<size_t>> buckets = ag::IndependentTaskBuckets(logger, threads, touched);
 //    Each extension creates at most two vertices, through its own subbucket.
-    ag::VertexBucket vertex_bucket = graph.takeVertexBucket(extensions.size(), 2);
+    ag::IdVertexBucket vertex_bucket(extensions.size(), 2);
+    graph.fillBucket(vertex_bucket);
     logger.trace() << "Extending " << extensions.size() << " vertices in " << buckets.size() << " buckets" << std::endl;
     for (const std::vector<size_t> &bucket : buckets) {
 #pragma omp parallel for schedule(dynamic, 10)
@@ -192,7 +193,8 @@ ParallelMultiplexer::resolveCores(logging::Logger &logger, size_t threads, const
         touched[i] = ClosedNeighbourhood(*tasks[i].core);
     }
     const std::vector<std::vector<size_t>> buckets = ag::IndependentTaskBuckets(logger, threads, touched);
-    ag::VertexBucket vertex_bucket = graph.takeVertexBucket(tasks.size(), MAX_RESOLUTION_IDS);
+    ag::IdVertexBucket vertex_bucket(tasks.size(), MAX_RESOLUTION_IDS);
+    graph.fillBucket(vertex_bucket);
     logger.trace() << "Resolving " << tasks.size() << " cores in " << buckets.size() << " buckets" << std::endl;
     ParallelRecordCollector<VertexId> to_merge(threads);
     ParallelRecordCollector<std::pair<VertexId, bool>> hanging(threads);
@@ -241,7 +243,8 @@ std::vector<VertexId> ParallelMultiplexer::cutHanging(logging::Logger &logger, s
     }
     const std::vector<std::vector<size_t>> buckets = ag::IndependentTaskBuckets(logger, threads, touched);
 //    Each cut creates one vertex, through its own subbucket.
-    ag::VertexBucket vertex_bucket = graph.takeVertexBucket(tasks.size(), 1);
+    ag::IdVertexBucket vertex_bucket(tasks.size(), 1);
+    graph.fillBucket(vertex_bucket);
     logger.trace() << "Cutting " << tasks.size() << " hanging vertices in " << buckets.size() << " buckets" << std::endl;
     std::vector<VertexId> res(tasks.size());
     for (const std::vector<size_t> &bucket : buckets) {

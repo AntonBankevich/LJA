@@ -174,18 +174,30 @@ namespace ag {
         std::string line;
         std::unordered_map<Vertex::id_type, VertexId> vmap;
         AssemblyGraph res(k);
+//        Saved vertices come in no particular id order: they are collected in a bucket, sorted once and merged into
+//        the graph before the first edge (all S lines precede the L lines).
+        LoadingVertexBucket bucket(threads);
+        res.fillBucket(bucket);
+        bool vertices_loaded = false;
         while (std::getline(is, line)) {
             if (line.empty() || line[0] == '#') continue;  // skip empty/comment
             auto fields = split(line, "\t");
             if (fields.empty()) continue;
             char type = fields[0][0];
             if (type == 'S' && fields.size() >= 3) {
+                VERIFY_MSG(!vertices_loaded, "Segment after a link in " + path.string());
                 auto vid = Parse<Vertex::id_type>(fields[1]);
                 Sequence seq(fields[2]);
-                Vertex &v = res.addVertex(seq, vid);
+                VertexBucket::Subbucket sub = bucket.single(vid);
+                Vertex &v = res.addVertex(seq, {}, sub);
+                VERIFY(v.getInnerId() == vid);
                 vmap[v.getInnerId()] = v.getId();
                 vmap[v.rc().getInnerId()] = v.rc().getId();
             } else if (type == 'L' && fields.size() >= 7) {
+                if (!vertices_loaded) {
+                    bucket.release(threads);
+                    vertices_loaded = true;
+                }
                 Vertex::id_type from =
                         fields[2][0] == '+' ? Parse<Vertex::id_type>(fields[1]) : -Parse<Vertex::id_type>(fields[1]);
                 Vertex::id_type to =
@@ -208,6 +220,8 @@ namespace ag {
             }
         }
         is.close();
+        if (!vertices_loaded)
+            bucket.release(threads);
         return res;
     }
 }

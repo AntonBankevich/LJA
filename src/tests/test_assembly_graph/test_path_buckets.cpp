@@ -6,6 +6,7 @@
 #include "assembly_graph/ag_algorithms.hpp"
 #include "supregraph/supregraph.hpp"
 #include <set>
+#include <sstream>
 
 using namespace ag_test;
 
@@ -37,4 +38,56 @@ TEST(PathBuckets, BucketsAreIndependentAndThreadIndependent) {
         multi_bucket_graphs += buckets.size() > 1;
     }
     EXPECT_GT(multi_bucket_graphs, 0u);
+}
+
+// A hairpin J X S X' J' (X' the rc of X, S a self-rc k-mer) read from an anchor inside X: the forward walk turns at S
+// and stops at the anchor's rc, so the mirror of the backward walk must be appended. Missing it once made the merge
+// remove the rc of a vertex still in use (VERIFY(edge.corporeal) crash on HG002 ONT at k=31).
+TEST(PathBuckets, UnbranchingPathThroughHairpin) {
+//    Odd k: the hairpin turns at a self-rc (k+1)-mer, which FromDBG makes a self-rc supre-vertex. X has no repeated
+//    k-mer up to rc, so the only branching is at J.
+    const size_t k = 7;
+    std::string x;
+    for (uint32_t seed = 1; x.empty(); seed++) {
+        std::string cand = RandomGenome(30, seed);
+        std::set<std::string> kmers;
+        bool repeat = false;
+        for (size_t i = 0; i + (k + 1) / 2 <= cand.size() && !repeat; i++) {
+            std::string kmer = (cand + Sequence(cand).rc().str()).substr(i, k);
+            repeat = !kmers.insert(std::min(kmer, Sequence(kmer).rc().str())).second;
+        }
+        if (!repeat)
+            x = cand;
+    }
+    std::string xrc = Sequence(x).rc().str();
+    SeqDBG sdbg({"A" + x + xrc, "C" + x}, k);
+    sdbg.dbg.disableHashing();
+    spg::Supregraph spg = spg::Supregraph::FromDBG(QuietLogger(), 1, std::move(sdbg.dbg));
+    {
+        std::stringstream ss0;
+        EXPECT_TRUE(spg.checkConsistency(ss0)) << "before merge: " << ss0.str();
+    }
+    Sequence anchor_seq(x.substr(12, k));
+    ag::Vertex *anchor = nullptr;
+    for (ag::Vertex &v : spg.verticesUnique()) {
+        if (v.getSeq() == anchor_seq)
+            anchor = &v;
+        else if (v.rc().getSeq() == anchor_seq)
+            anchor = &v.rc();
+    }
+    ASSERT_NE(anchor, nullptr);
+    ASSERT_FALSE(anchor->isJunction());
+    ag::GraphPath path = spg::UnbranchingPathThrough(*anchor);
+    EXPECT_TRUE(path.getStart().isJunction());
+    EXPECT_TRUE(path.getFinish().isJunction());
+    EXPECT_EQ(path.getFinish(), path.getStart().rc());
+    EXPECT_TRUE(path == path.RC());
+    size_t anchor_hits = 0;
+    for (const ag::Vertex &v : path.vertices())
+        anchor_hits += v == *anchor || v == anchor->rc();
+    EXPECT_EQ(anchor_hits, 2u);
+    spg::MergeUnbranching(QuietLogger(), spg, *anchor);
+    spg.removeMarked();
+    std::stringstream ss;
+    EXPECT_TRUE(spg.checkConsistency(ss)) << ss.str();
 }

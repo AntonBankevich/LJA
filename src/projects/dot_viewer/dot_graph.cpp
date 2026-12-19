@@ -283,6 +283,43 @@ namespace dot_viewer {
         return {key, quoteDotId(value), value};
     }
 
+    std::string VertexTooltipWithEdges(const std::string &own, const std::vector<std::string> &edge_tooltips,
+                                       size_t max_lines) {
+        std::vector<std::string> lines;
+        std::unordered_set<std::string> seen;
+        size_t more = 0;
+        for (const std::string &tip : edge_tooltips) {
+            size_t start = 0;
+            while (start <= tip.size()) {
+//                The next line ends at a newline or a "\n" escape.
+                size_t end = start;
+                while (end < tip.size() && tip[end] != '\n' && !(tip[end] == '\\' && end + 1 < tip.size() &&
+                                                                 tip[end + 1] == 'n')) {
+                    if (tip[end] == '\\' && end + 1 < tip.size())
+                        end++;
+                    end++;
+                }
+                const std::string line = tip.substr(start, end - start);
+                if (!line.empty() && seen.insert(line).second) {
+                    if (lines.size() < max_lines)
+                        lines.push_back(line);
+                    else
+                        more++;
+                }
+                start = end + (end < tip.size() && tip[end] == '\\' ? 2 : 1);
+            }
+        }
+        if (lines.empty())
+            return own;
+        std::string res = own.empty() ? "" : own + "\\n";
+        res += "reference stretches of its edges:";
+        for (const std::string &line : lines)
+            res += "\\n" + line;
+        if (more > 0)
+            res += "\\n... " + std::to_string(more) + " more";
+        return res;
+    }
+
     std::string attrListString(const std::vector<DotAttr> &attrs) {
         std::string res = "[";
         for (const DotAttr &a: attrs)
@@ -757,6 +794,22 @@ namespace dot_viewer {
                 overrides.push_back(makeAttr("style", style_value));
                 overrides.push_back(makeAttr("fillcolor", "yellow"));
             }
+//            The reference stretches sit on the edges (their label tooltips): the vertex tooltip lists those of all its
+//            edges, drawn or not.
+            std::vector<std::string> edge_tips;
+            for (const std::vector<size_t> *list : {&nodes[v].out_edges, &nodes[v].in_edges})
+                for (size_t e : *list) {
+                    const DotAttr *tip = findAttr(edges[e].attrs, "labeltooltip");
+                    if (tip == nullptr)
+                        tip = findAttr(edges[e].attrs, "tooltip");
+                    if (tip != nullptr)
+                        edge_tips.push_back(tip->value);
+                }
+            if (!edge_tips.empty()) {
+                const DotAttr *own = findAttr(nodes[v].attrs, "tooltip");
+                overrides.push_back(makeAttr("tooltip", VertexTooltipWithEdges(own ? own->value : nodes[v].name,
+                                                                               edge_tips)));
+            }
             writeNode(os, v, overrides);
         }
         for (size_t v: nodes_set) {
@@ -766,6 +819,10 @@ namespace dot_viewer {
                 std::vector<DotAttr> overrides;
                 if (highlight_set.count(e))
                     overrides.push_back({"penwidth", "4", "4"});
+//                A label tooltip shows only over the label: the edge line gets it too.
+                const DotAttr *label_tip = findAttr(edges[e].attrs, "labeltooltip");
+                if (label_tip != nullptr && findAttr(edges[e].attrs, "tooltip") == nullptr)
+                    overrides.push_back({"tooltip", label_tip->raw, label_tip->value});
                 writeEdge(os, e, quoteDotId(nodes[v].name), quoteDotId(nodes[edges[e].to].name), overrides);
             }
         }

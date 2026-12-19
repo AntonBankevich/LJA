@@ -71,22 +71,69 @@ namespace dot_viewer {
   #refView .mark:hover { stroke: #e65100; stroke-width: 2; }
   #busy { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); background: #000b; color: #fff; padding: 12px 20px; border-radius: 6px; display: none; text-align: center; }
   button { padding: 4px 10px; }
+  /* Timeline mode (an operation log is the current file): the fold controls give way to the part controls. */
+  body.timeline .foldOnly { display: none !important; }
+  body:not(.timeline) .tlOnly { display: none !important; }
+  #tlBar { padding: 4px 12px; background: #f3f9f4; border-bottom: 1px solid #cfe3d3; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; font-size: 13px; }
+  #tlBar b { color: #1b5e20; }
+  #tlBar small { color: #555; }
+  #tlBar button { padding: 2px 10px; }
+  #tlNext { font-weight: 600; }
+  #view .tlBtn { cursor: pointer; }
+  #view .tlBtn circle { fill: #fff; stroke: #1a9850; stroke-width: 1.5; }
+  #view .tlBtn text { fill: #1a9850; font-weight: 700; pointer-events: none; }
+  #view .tlBtn:hover circle { fill: #1a9850; }
+  #view .tlBtn:hover text { fill: #fff; }
+  #view g.node.tlRemoved polygon, #view g.node.tlRemoved ellipse, #view g.node.tlRemoved path { stroke: #2e75b6; stroke-width: 6; }
+  #view g.node.tlNb polygon, #view g.node.tlNb ellipse, #view g.node.tlNb path { stroke: #e65100; stroke-width: 4; stroke-dasharray: 6 3; }
+  #view g.node.tlFirst polygon, #view g.node.tlFirst ellipse, #view g.node.tlFirst path { stroke: #7b1fa2; stroke-width: 6; stroke-dasharray: 2 3; }
+  #view .tlBtn.tlAfter circle { stroke: #7b1fa2; }
+  #view .tlBtn.tlAfter text { fill: #7b1fa2; }
+  #view .tlBtn.tlAfter:hover circle { fill: #7b1fa2; }
+  /* The side panel has two modes: Timeline (operation logs and path presets) and Pictures (dot files). */
+  #modeTabs { display: flex; position: sticky; top: 0; z-index: 2; background: #fff; border-bottom: 2px solid #ccc; }
+  #modeTabs button { flex: 1; padding: 7px 4px; border: none; border-bottom: 3px solid transparent; background: #f4f4f4;
+                     font-size: 13px; font-weight: 600; color: #555; cursor: pointer; }
+  #modeTabs button.on { background: #fff; color: #1b5e20; border-bottom-color: #2e7d32; }
+  #modeTabs button#modePic.on { color: #8a5a00; border-bottom-color: #e0a000; }
+  #modeTabs button:disabled { color: #bbb; cursor: default; }
+  body.sidePic #tlSide, body:not(.sidePic) #picSide { display: none; }
+  #tlLogs .log { padding: 4px 10px; cursor: pointer; border-bottom: 1px solid #f0f0f0; word-break: break-all; }
+  #tlLogs .log:hover { background: #f3f9f4; }
+  #tlLogs .log.active { background: #e3f1e5; font-weight: 600; box-shadow: inset 4px 0 0 #2e7d32; }
+  #tlLogs .log small { color: #777; font-weight: normal; }
+  #tlLogs p, #contigs p { margin: 4px 10px; color: #666; font-size: 12px; }
+  #contigs .filter { display: block; width: calc(100% - 20px); margin: 4px 10px; font: 12px sans-serif; box-sizing: border-box; }
+  #contigs details { margin-left: 6px; }
+  #contigs summary { padding: 3px 4px; cursor: pointer; font-weight: 600; color: #333; user-select: none; }
+  #contigs summary small { color: #888; font-weight: normal; }
+  #contigs .contig { padding: 3px 10px 3px 14px; cursor: pointer; border-bottom: 1px solid #f0f0f0; white-space: nowrap;
+                     overflow: hidden; text-overflow: ellipsis; }
+  #contigs .contig:hover { background: #f3f9f4; }
+  #contigs .contig.active { background: #e3f1e5; font-weight: 600; box-shadow: inset 4px 0 0 #2e7d32; }
+  #contigs .contig small { color: #777; font-weight: normal; }
+  #contigs .kind { display: inline-block; min-width: 44px; font-size: 11px; color: #fff; border-radius: 3px; padding: 0 4px;
+                   margin-right: 4px; text-align: center; background: #888; }
+  #contigs .kind.gap { background: #c62828; }
+  #contigs .kind.brk { background: #6a1b9a; }
+  #contigs .kind.repeat { background: #1565c0; }
 </style>
 </head>
 <body>
 <div id="controls">
-  <button id="top" title="Show the fully folded graph">Folded graph</button>
-  <label title="Vertices at least this long are cut when folding. Enter or Folded graph refolds.">long &ge; <input id="longThr" type="number" min="0" step="1000" style="width:90px"></label>
-  <label title="Leave out top-level vertices that have no edges"><input id="hideIsolated" type="checkbox" checked> hide isolated</label>
-  <span class="sep"></span>
-  <select id="mode">
+  <button id="top" class="foldOnly" title="Show the fully folded graph">Folded graph</button>
+  <label class="foldOnly" title="Vertices at least this long are cut when folding. Enter or Folded graph refolds.">long &ge; <input id="longThr" type="number" min="0" step="1000" style="width:90px"></label>
+  <label class="foldOnly" title="Leave out top-level vertices that have no edges"><input id="hideIsolated" type="checkbox" checked> hide isolated</label>
+  <span class="sep foldOnly"></span>
+  <select id="mode" class="foldOnly">
     <option value="vertex">Around vertex</option>
     <option value="path">Along path</option>
   </select>
+  <label class="tlOnly" title="The moment of the run to start from: the graph as dumped at the start of this part">start at <select id="tlPart" style="max-width:300px"></select></label>
   <textarea id="query" placeholder="Vertex ids / labels / tooltips. Path: tokens separated by spaces, commas or ->"></textarea>
   <label>radius <input id="radius" type="number" min="0" value="1"></label>
   <label>limit <input id="limit" type="number" min="1" value="300"></label>
-  <label><input id="highlight" type="checkbox" checked> highlight path</label>
+  <label class="foldOnly"><input id="highlight" type="checkbox" checked> highlight path</label>
   <button id="draw">Draw</button>
   <span class="sep"></span>
   <label>engine <select id="engine">
@@ -101,16 +148,34 @@ namespace dot_viewer {
 </div>
 <div id="nav">
   <span id="crumbs"></span>
-  <span id="legend">
+  <span id="legend" class="foldOnly">
     <span><span class="sw l2"></span>level 2: unbranching path</span>
     <span><span class="sw l1"></span>level 1: local component</span>
     <span><span class="sw l0"></span>original vertex</span>
     <span><span class="sw ctx"></span>context</span>
     <span><span class="sw fr"></span>has hidden neighbours (original view)</span>
   </span>
+  <span id="tlLegend" class="tlOnly" style="display:flex;gap:12px;margin-left:auto;color:#444">
+    <span><b style="color:#1a9850">&#x21E7;</b> advance the vertex (hover: blue = removed, dashed orange = neighbours involved)</span>
+    <span><span class="sw" style="border:3px solid #1a9850"></span>created by the last step</span>
+    <span><span class="sw fr"></span>has hidden neighbours: click to add them</span>
+  </span>
+</div>
+<div id="tlBar" class="tlOnly">
+  <b id="tlPartName">no picture yet</b><small id="tlPartInfo"></small>
+  <button id="tlUndo" title="Undo the last step (advance, part change or added vertices)">Undo</button>
+  <button id="tlAll" title="Apply every event that can be applied at an inner vertex of the picture, again and again, until none is left (at most 2000)">Advance all in picture</button>
+  <button id="tlNext"></button>
 </div>
 <div id="status"></div>
-<div id="main"><div id="side"><div id="files"></div><div id="places"></div></div><div id="view"></div></div>
+<div id="main"><div id="side">
+  <div id="modeTabs">
+    <button id="modeTl" title="Operation logs: pictures that can be moved forward along the run">Timeline</button>
+    <button id="modePic" title="Dot files: fixed pictures (folded when large)">Pictures</button>
+  </div>
+  <div id="tlSide"><div id="tlLogs"></div><div id="contigs"></div></div>
+  <div id="picSide"><div id="files"></div><div id="places"></div></div>
+</div><div id="view"></div></div>
 <div id="refResize" title="Drag to resize the reference panel"></div>
 <div id="refPanel">
   <div id="refBar">
@@ -123,7 +188,7 @@ namespace dot_viewer {
   </div>
   <div id="refView"></div>
 </div>
-<div id="busy">Rendering&hellip;<br><small>the full folded graph can take a minute the first time</small></div>
+<div id="busy">Rendering&hellip;<br><small id="busyNote"></small></div>
 <script>
 (function () {
   const $ = id => document.getElementById(id);
@@ -138,7 +203,8 @@ namespace dot_viewer {
     $('status').className = isError ? 'error' : '';
   }
 
-  async function post(url, params) {
+  async function post(url, params, note) {
+    $('busyNote').textContent = note || '';
     $('busy').style.display = 'block';
     try {
       const resp = await fetch(url, { method: 'POST', body: new URLSearchParams(params) });
@@ -208,7 +274,11 @@ namespace dot_viewer {
       }
     }
     let text;
-    if (state.kind === 'fold') {
+    if (state.kind === 'timeline') {
+      tlDecorate();
+      text = state.message + ' ' + state.nodes.length + ' vertices drawn, ' + state.buttons.length + ' can be advanced (⇧), ' +
+             state.frontier.length + ' with hidden neighbours (yellow).';
+    } else if (state.kind === 'fold') {
       text = state.message + ' Click a folded vertex to open it, an original vertex to explore it in the original graph.';
     } else {
       text = state.nodes.length + ' vertices drawn, ' + state.frontier.length + ' with hidden neighbours (yellow).';
@@ -217,7 +287,7 @@ namespace dot_viewer {
     }
     setStatus(text, false);
     renderCrumbs();
-    $('back').disabled = history.length === 0;
+    $('back').disabled = history.length === 0 || state.kind === 'timeline';
     $('dlSvg').disabled = $('dlDot').disabled = false;
     refRender();
   }
@@ -238,7 +308,8 @@ namespace dot_viewer {
   async function openFold(v, parentTrail, anchor, thr) {
     const params = { view: v, engine: $('engine').value, hide_isolated: $('hideIsolated').checked ? '1' : '0' };
     if (thr !== undefined && thr !== null && thr !== '') params.long = thr;
-    const res = await post('/api/fold', params);
+    const res = await post('/api/fold', params,
+                           v === 'top' ? 'the full folded graph can take a minute the first time' : '');
     if (!res.ok) { setStatus(res.message, true); return; }
     res.foldLong = res.long;
     if ($('longThr').value === '') $('longThr').value = res.long;
@@ -248,6 +319,7 @@ namespace dot_viewer {
   function openTop() { openFold('top', [], null, $('longThr').value); }
 
   async function draw() {
+    if (tl.on) { tlStart(); return; }
     const res = await post('/api/query', Object.assign(common(), {
       mode: $('mode').value, query: $('query').value, radius: $('radius').value,
       highlight: $('highlight').checked ? '1' : '0'
@@ -272,6 +344,7 @@ namespace dot_viewer {
   }
 
   async function expand(idx, anchor) {
+    if (state.kind === 'timeline') { tlStep('expand', { vertex: idx }, anchor); return; }
     const res = await post('/api/expand', Object.assign(common(), {
       nodes: state.nodes.join(','), highlight: state.highlight.join(','), vertex: idx
     }));
@@ -280,6 +353,276 @@ namespace dot_viewer {
     res.foldLong = state.foldLong;
     push(res, state.trail, anchor, false);
   }
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // Timeline mode: the current file is an operation log. A picture is a server-side session: a part of the run plus
+  // the events of that part applied so far, and the vertices drawn. Inner vertices whose removal event can be applied
+  // now carry a ⇧ button; hovering it marks the vertices the event removes (blue) and the neighbours it involves
+  // (dashed orange), clicking applies it (with its reverse-complement mirror). The bar above moves the whole picture:
+  // undo, every applicable event in the picture, or the rest of the part (multiplexing, read correction, cleaning and
+  // merging, depending on the next part).
+  const tl = { on: false, info: null, session: 0 };
+
+  function tlEnter(on) {
+    tl.on = on;
+    tl.session = 0;
+    document.body.classList.toggle('timeline', on);
+    $('query').placeholder = on ? 'Vertex ids and/or reference windows contig:from-to (spaces between)' :
+                                  'Vertex ids / labels / tooltips. Path: tokens separated by spaces, commas or ->';
+    $('tlPartName').textContent = 'no picture yet';
+    $('tlPartInfo').textContent = '';
+    for (const b of ['tlUndo', 'tlAll', 'tlNext']) $(b).disabled = true;
+    $('tlNext').textContent = 'Next part';
+  }
+
+  async function tlLoadInfo() {
+    let res = null;
+    try { res = await (await fetch('/api/tl/info')).json(); } catch (e) { res = null; }
+    if (!res || !res.ok) { setStatus(res ? res.message : 'Can not read the operation log', true); return; }
+    tl.info = res;
+    const sel = $('tlPart');
+    sel.innerHTML = '';
+    let stage = null, group = null;
+    res.parts.forEach((p, i) => {
+      if (p.stage !== stage) { stage = p.stage; group = el('optgroup'); group.label = stage; sel.append(group); }
+      const o = el('option', '', p.name + ' (' + p.vertices.toLocaleString('en-US') + ' vertices, ' +
+                                  p.events.toLocaleString('en-US') + ' events)');
+      o.value = i;
+      group.append(o);
+    });
+    renderPresets(res);
+    setStatus(res.contigs.length
+              ? 'Operation log loaded. Click a path of interest on the left to draw it at the chosen "start at" part, ' +
+                'or give vertex ids / windows path:from-to and press Draw.'
+              : 'Operation log loaded. Choose the part to start at, give vertex ids and press Draw.', false);
+  }
+
+  // The paths of interest as presets grouped by chromosome: the places given with --places (names
+  // <chrom>_<from>_<to>_<kind>, drawn as the reference window chrom:from-to of a --reference run), otherwise the
+  // tracked paths of a --paths run (named the same way, drawn whole). Clicking one draws it at the chosen part (the
+  // server narrows it to its first `limit` vertices if needed); the query box then shows the window drawn, to edit
+  // and Draw again.
+  function renderPresets(info) {
+    const panel = $('contigs');
+    panel.innerHTML = '';
+    const usePlaces = !!(info.places && info.places.length);
+    const entries = usePlaces ? info.places.map(n => [n, 0]) : info.contigs;
+    if (!entries.length) {
+      panel.append(el('p', '', 'No paths of interest in this log (a run with --paths has them): start from vertex ids.'));
+      return;
+    }
+    const chromRank = c => {
+      const s = c.replace(/^chr/, '');
+      return /^\d+$/.test(s) ? +s : ({ X: 100, Y: 101, M: 102 }[s] || 200);
+    };
+    const groups = new Map();
+    for (const [name, len] of entries) {
+      const m = /^(chr[^_]+)_(\d+)_(\d+)_(.+)$/.exec(name);
+      if (usePlaces && !m) continue;
+      const p = m ? { name, len: usePlaces ? +m[3] - +m[2] : len, chrom: m[1], from: +m[2], to: +m[3], kind: m[4] }
+                  : { name, len, chrom: 'other', from: 0, to: len, kind: '' };
+      p.window = usePlaces ? p.chrom + ':' + p.from + '-' + p.to : name + ':0-' + len;
+      if (!groups.has(p.chrom)) groups.set(p.chrom, []);
+      groups.get(p.chrom).push(p);
+    }
+    const order = [...groups.keys()].sort((a, b) => chromRank(a) - chromRank(b) || a.localeCompare(b));
+    let openState = {};
+    try { openState = JSON.parse(localStorage.getItem('dotViewerPresetGroups') || '{}'); } catch (e) {}
+    const saveOpen = () => { try { localStorage.setItem('dotViewerPresetGroups', JSON.stringify(openState)); } catch (e) {} };
+    const mb = x => (x / 1e6).toFixed(2);
+    panel.append(el('h3', '', (usePlaces ? 'Places of interest (' : 'Paths of interest (') + entries.length + ')'));
+    const filter = el('input', 'filter');
+    filter.placeholder = 'filter, e.g. chr16 or repeat';
+    panel.append(filter);
+    panel.append(el('p', '', 'Click a path to draw it at the "start at" part above.'));
+    const all = [];
+    for (const chrom of order) {
+      const list = groups.get(chrom).sort((a, b) => a.from - b.from);
+      const det = el('details');
+      det.open = !!openState[chrom];
+      const sum = el('summary');
+      const count = el('small', '', '(' + list.length + ')');
+      sum.append(chrom + ' ', count);
+      det.append(sum);
+      det.addEventListener('toggle', () => { if (!filter.value) { openState[chrom] = det.open; saveOpen(); } });
+      const items = list.map(p => {
+        const item = el('div', 'contig' + (p.name === tl.preset ? ' active' : ''));
+        if (p.kind) item.append(el('span', 'kind ' + p.kind, p.kind));
+        item.append(p.chrom === 'other' ? p.name : mb(p.from) + '–' + mb(p.to) + ' Mb', ' ',
+                    el('small', '', '(' + Math.round(p.len / 1000) + ' kb)'));
+        item.title = p.name + ': click to draw the whole path';
+        item.dataset.name = p.name;
+        item.onclick = () => runPreset(p.name, p.window);
+        det.append(item);
+        all.push({ item, det, text: p.name.toLowerCase() });
+        return item;
+      });
+      det.dataset.total = items.length;
+      det._count = count;
+      panel.append(det);
+    }
+    filter.addEventListener('input', () => {
+      const q = filter.value.trim().toLowerCase();
+      const shown = new Map();
+      for (const a of all) {
+        const ok = !q || q.split(/\s+/).every(w => a.text.includes(w));
+        a.item.style.display = ok ? '' : 'none';
+        if (ok) shown.set(a.det, (shown.get(a.det) || 0) + 1);
+      }
+      for (const det of panel.querySelectorAll('details')) {
+        const n = shown.get(det) || 0;
+        det.style.display = n ? '' : 'none';
+        det._count.textContent = '(' + (q ? n + ' of ' + det.dataset.total : det.dataset.total) + ')';
+        det.open = q ? true : !!openState[det.querySelector('summary').firstChild.textContent.trim()];
+      }
+    });
+  }
+
+  // Draws a path of interest (its window contig:from-to) from the operation log (switching to the log first if a
+  // picture is shown).
+  async function runPreset(name, win) {
+    if (!tl.on) {
+      const log = filesState && filesState.loaded.find(f => f.timeline);
+      if (!log) { setStatus('Open the operation log first.', true); return; }
+      await switchTo('/api/select', { id: log.id });
+      if (!tl.on) return;
+    }
+    tl.preset = name;
+    for (const it of document.querySelectorAll('#contigs .contig'))
+      it.classList.toggle('active', it.dataset.name === name);
+    $('query').value = win;
+    $('radius').value = 0;
+    await tlStart();
+  }
+
+  // The label of the button finishing the part, from what the next part is.
+  function tlNextLabel(p) {
+    if (!p.next) return null;
+    const slash = p.next.indexOf('/'), stage = p.next.substring(0, slash), name = p.next.substring(slash + 1).replace(/^\d+_/, '');
+    if (stage !== p.stage) return 'Finish ' + p.stage + ' ▸ ' + stage;
+    if (/_multiplexed$/.test(name)) return 'Finish multiplexing ▸ ' + name;
+    if (/_corrected$/.test(name)) return 'Apply read correction ▸ ' + name;
+    if (/^pass_\d+$/.test(name)) return 'Apply cleaning & merging ▸ ' + name;
+    return 'Finish part ▸ ' + name;
+  }
+
+  function tlBar(res) {
+    const p = res.part;
+    $('tlPartName').textContent = 'Part ' + (p.index + 1) + '/' + p.count + ': ' + p.stage + '/' + p.name;
+    $('tlPartInfo').textContent = p.events.toLocaleString('en-US') + ' events in this part · ' +
+      (p.pendingInPicture ? p.pendingInPicture + ' vertices of the picture still change in it'
+                          : 'no vertex of the picture changes in it any more') +
+      ' · ' + p.steps + ' events taken here';
+    $('tlUndo').disabled = !res.undo;
+    $('tlUndo').textContent = 'Undo' + (res.undo ? ' (' + res.undo + ')' : '');
+    $('tlAll').disabled = !res.buttons.length;
+    const label = tlNextLabel(p);
+    $('tlNext').disabled = !label;
+    $('tlNext').textContent = label || 'Last part';
+    $('tlNext').title = label ? 'Apply the rest of this part (in log order; vertices of the picture are followed) ' +
+                                'and move to ' + p.next : '';
+  }
+
+  // ⇧ buttons at the top right corner of every advanceable vertex, in the coordinates of the graph group.
+  function tlDecorate() {
+    const svgNS = 'http://www.w3.org/2000/svg';
+    const byVertex = new Map(state.buttons.map(b => [b.v, b]));
+    for (const g of view.querySelectorAll('g.node')) {
+      const b = byVertex.get(parseInt(g.id.substring(1)));
+      if (!b) continue;
+      const box = g.getBBox();
+      const r = Math.max(7, Math.min(11, box.height * 0.28));
+      const btn = document.createElementNS(svgNS, 'g');
+      btn.setAttribute('class', b.w && b.w.length ? 'tlBtn tlAfter' : 'tlBtn');
+      btn.dataset.v = b.v;
+      const c = document.createElementNS(svgNS, 'circle');
+      c.setAttribute('cx', box.x + box.width - r * 0.6);
+      c.setAttribute('cy', box.y + r * 0.6);
+      c.setAttribute('r', r);
+      const t = document.createElementNS(svgNS, 'text');
+      t.setAttribute('x', box.x + box.width - r * 0.6);
+      t.setAttribute('y', box.y + r * 0.6 + r * 0.45);
+      t.setAttribute('text-anchor', 'middle');
+      t.setAttribute('font-size', r * 1.4);
+      t.textContent = '⇧';
+      const title = document.createElementNS(svgNS, 'title');
+      title.textContent = 'Advance: ' + b.title;
+      btn.append(title, c, t);
+      btn.addEventListener('mouseenter', () => tlHover(b, true));
+      btn.addEventListener('mouseleave', () => tlHover(b, false));
+      g.parentNode.append(btn);
+    }
+  }
+
+  function tlHover(b, on) {
+    for (const [list, cls] of [[b.r, 'tlRemoved'], [b.nb, 'tlNb'], [b.w || [], 'tlFirst']])
+      for (const v of list) {
+        const g = document.getElementById('v' + v);
+        if (g) g.classList.toggle(cls, on);
+      }
+  }
+
+  // Shows a timeline response. anchor {x, y}: the screen point where the first new vertex (or anchor.id) should be.
+  function tlShow(res, anchor, reset) {
+    tl.session = res.session;
+    const cur = filesState && filesState.loaded.find(f => f.id === filesState.current);
+    if (cur) tl.resume = { path: cur.path, session: res.session }; // shown again after a visit to Pictures
+    if (reset) scale = 1;
+    let a = null;
+    if (anchor) {
+      const id = res.created && res.created.length ? 'v' + res.created[0] : anchor.id;
+      if (id) a = { id, x: anchor.x, y: anchor.y };
+    }
+    history.length = 0;
+    show(res, a);
+    if (reset && baseSize) {
+      // A new picture starts fitted to the view, but not smaller than a third of its natural size.
+      scale = Math.max(0.35, Math.min(1, view.clientWidth / baseSize.w, view.clientHeight / baseSize.h));
+      applyScale();
+      view.scrollLeft = 0; view.scrollTop = 0;
+    }
+    tlBar(res);
+    tl.refLoading = loadReference(!reset);
+  }
+
+  async function tlStart() {
+    const res = await post('/api/tl/start', Object.assign(common(), {
+      part: $('tlPart').value || 0, query: $('query').value, radius: $('radius').value
+    }));
+    if (!res.ok) { setStatus(res.message, true); return; }
+    if (res.query) $('query').value = res.query; // the windows as drawn (narrowed to the vertex limit)
+    tlShow(res, null, true);
+    // A reference window in the query: show it in the reference panel once that is loaded.
+    const m = $('query').value.trim().split(/\s+/).map(t => /^(.+):(\d+)-(\d+)$/.exec(t)).find(m => m);
+    if (m) {
+      await tl.refLoading;
+      const ci = ref.contigs.findIndex(c => c.name === m[1]);
+      if (ci >= 0) {
+        const lo = +m[2], hi = +m[3], w = refWidth();
+        ref.bpp = Math.max(0.02, (hi - lo) * 1.2 / w);
+        ref.offset = (lo + hi) / 2 - w * ref.bpp / 2;
+        refClamp();
+        refView.scrollTop = Math.max(0, ref.layout[ci].top - 4);
+        refRender();
+      }
+    }
+  }
+
+  async function tlStep(action, params, anchor) {
+    if (!tl.session) return;
+    const res = await post('/api/tl/' + action, Object.assign({ session: tl.session, engine: $('engine').value }, params || {}));
+    if (!res.ok) { setStatus(res.message, true); return; }
+    tlShow(res, anchor, false);
+  }
+
+  function screenCentre(g) {
+    const r = g.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  }
+
+  $('tlUndo').onclick = () => tlStep('undo');
+  $('tlAll').onclick = () => tlStep('advance_all', { max: 2000 });
+  $('tlNext').onclick = () => tlStep('next');
 
   // Places of interest marked in the dot file (node attribute "places", titles from graph attributes "place_<id>").
   async function openPlace(place, item) {
@@ -317,6 +660,7 @@ namespace dot_viewer {
   // server's browse directories (click to load), plus any path typed in. Changes on disk (and new files) show up when
   // the Check button is pressed.
   let filesKey = '';
+  let filesState = null; // the last /api/files answer
   function el(tag, cls, text) {
     const e = document.createElement(tag);
     if (cls) e.className = cls;
@@ -324,13 +668,84 @@ namespace dot_viewer {
     return e;
   }
 
+  // The Timeline side's list of operation logs (loaded ones with their size, others open on click; indexing a big
+  // log takes minutes).
+  function renderLogs(res, isLog) {
+    const panel = $('tlLogs');
+    panel.innerHTML = '';
+    // Paths may be given relative or absolute: the same file if one ends with the other.
+    const same = (a, b) => a === b || a.endsWith('/' + b.replace(/^\.\//, '')) || b.endsWith('/' + a.replace(/^\.\//, ''));
+    const loadedLogs = res.loaded.filter(f => f.timeline);
+    const covered = p => loadedLogs.some(f => (f.logs || [f.path]).some(q => same(p, q)));
+    const logs = loadedLogs.map(f => ({ path: f.path, stages: f.logs || [f.path], loaded: f }));
+    for (const f of res.available)
+      if (isLog(f.path) && !covered(f.path)) logs.push({ path: f.path, stages: [f.path], loaded: null });
+    // "<run>/<NN_stage>/operation_log": the run (two directories) and the stages.
+    const stageOf = p => p.replace(/\/operation_log\/?$/, '').split('/').pop();
+    const runOf = p => p.replace(/\/operation_log\/?$/, '').split('/').slice(-3, -1).join('/');
+    panel.append(el('h3', '', logs.length === 1 ? 'Operation log' : 'Operation logs (' + logs.length + ')'));
+    if (!logs.length) {
+      panel.append(el('p', '', 'No operation log found: run LJA with --operation-log true, or open one by path in Pictures.'));
+      return;
+    }
+    for (const l of logs) {
+      const f = l.loaded;
+      const item = el('div', 'log' + (f && f.id === res.current ? ' active' : ''));
+      item.append(el('span', '', runOf(l.path)), el('br'), el('small', '', l.stages.map(stageOf).join(' → ')));
+      item.title = l.stages.join('\n');
+      if (f) {
+        item.append(el('br'), el('small', '', f.nodes.toLocaleString('en-US') + ' vertices in the history'));
+        item.onclick = () => { if (f.id !== res.current) switchTo('/api/select', { id: f.id }); };
+      } else {
+        item.append(el('br'), el('small', '', 'not loaded: click to index it (can take minutes)'));
+        item.onclick = () => switchTo('/api/open', { path: l.path });
+      }
+      panel.append(item);
+    }
+  }
+
+  // Which side panel is shown: 'timeline' or 'pictures'. Opening a file switches to its side; the tabs switch the
+  // side and, if another file of that side is loaded, select it (the last picture used, or the log).
+  let sideMode = 'pictures';
+  let lastPictureId = null;
+  function setSideMode(mode) {
+    sideMode = mode;
+    document.body.classList.toggle('sidePic', mode === 'pictures');
+    $('modeTl').classList.toggle('on', mode === 'timeline');
+    $('modePic').classList.toggle('on', mode === 'pictures');
+  }
+  $('modeTl').onclick = () => {
+    setSideMode('timeline');
+    const cur = filesState && filesState.loaded.find(f => f.id === filesState.current);
+    const log = filesState && filesState.loaded.find(f => f.timeline);
+    if (log && !(cur && cur.timeline)) switchTo('/api/select', { id: log.id });
+  };
+  $('modePic').onclick = () => {
+    setSideMode('pictures');
+    const cur = filesState && filesState.loaded.find(f => f.id === filesState.current);
+    if (cur && !cur.timeline) return;
+    const pic = filesState && (filesState.loaded.find(f => f.id === lastPictureId && !f.timeline) ||
+                               filesState.loaded.find(f => !f.timeline));
+    if (pic) switchTo('/api/select', { id: pic.id });
+    else setStatus('Choose a picture (dot file) on the left.', false);
+  };
+
   function renderFiles(res) {
+    filesState = res;
+    const cur = res.loaded.find(f => f.id === res.current);
+    if (cur && !cur.timeline) lastPictureId = cur.id;
     const key = JSON.stringify(res);
     if (key === filesKey) return;
     filesKey = key;
+    const isLog = p => /(^|\/)operation_log$/.test(p) || res.loaded.some(f => f.timeline && f.path === p);
+    renderLogs(res, isLog);
+    const anyLog = res.loaded.some(f => f.timeline) || res.available.some(f => isLog(f.path));
+    $('modeTl').disabled = !anyLog;
+    $('modeTl').title = anyLog ? 'Operation logs: pictures that can be moved forward along the run'
+                               : 'No operation log found (run LJA with --operation-log true)';
     const panel = $('files');
     panel.innerHTML = '';
-    const head = el('h3', '', 'Files ');
+    const head = el('h3', '', 'Pictures ');
     const check = el('button', '', 'Check for changes');
     check.title = 'Look for loaded files changed on disk and for new files to open';
     check.style.cssText = 'padding:1px 6px;font-size:12px;margin-left:6px';
@@ -349,7 +764,7 @@ namespace dot_viewer {
     // elsewhere (a typed path) form the folder "Other loaded files".
     const loadedByPath = new Map(res.loaded.map(f => [f.path, f]));
     const multiDir = res.dirs.length > 1;
-    const entries = res.available.map(f => {
+    const entries = res.available.filter(f => !isLog(f.path)).map(f => {
       const dir = res.dirs.find(d => f.path.startsWith(d + '/'));
       const parts = f.name.split('/');
       if (multiDir && dir) parts.unshift(dir);
@@ -357,7 +772,7 @@ namespace dot_viewer {
     });
     const inTree = new Set(entries.map(e => e.path));
     for (const f of res.loaded)
-      if (!inTree.has(f.path)) entries.push({ path: f.path, parts: ['Other loaded files', f.name], loaded: f });
+      if (!f.timeline && !inTree.has(f.path)) entries.push({ path: f.path, parts: ['Other loaded files', f.name], loaded: f });
     let openState = {};
     try { openState = JSON.parse(localStorage.getItem('dotViewerFolders') || '{}'); } catch (e) {}
     const saveOpen = () => { try { localStorage.setItem('dotViewerFolders', JSON.stringify(openState)); } catch (e) {} };
@@ -440,9 +855,49 @@ namespace dot_viewer {
     state = null;
     $('longThr').value = '';
     view.innerHTML = '';
+    await openCurrent(res);
+  }
+
+  // A dot file's start: a file with at most `limit` vertices is drawn whole without folding, a huge one waits for a
+  // query (or the Folded graph button), the others show their folded graph.
+  async function openStart() {
+    let info = null;
+    try { info = await (await fetch('/api/info', { method: 'POST' })).json(); } catch (e) { info = null; }
+    if (info && info.nodes !== undefined) {
+      if (info.nodes <= (parseInt($('limit').value, 10) || 300)) {
+        const res = await post('/api/query', Object.assign(common(), { mode: 'all' }));
+        if (res.ok) { push(res, [], null, true); return; }
+      }
+      if (info.auto_fold_max !== undefined && info.nodes > info.auto_fold_max) {
+        setStatus('A large graph: ' + info.nodes + ' vertices, ' + info.edges + ' edges. Enter vertex ids, labels ' +
+                  'or tooltips and Draw; "Folded graph" folds the whole graph (can take minutes).', false);
+        return;
+      }
+    }
+    openTop();
+  }
+
+  // The current file's start: an operation log waits for a query, a dot file is opened by openStart.
+  async function openCurrent(files) {
+    const cur = files.loaded.find(f => f.id === files.current);
+    tlEnter(!!(cur && cur.timeline));
+    setSideMode(cur && cur.timeline ? 'timeline' : 'pictures');
     await loadPlaces();
     await loadReference();
-    openTop();
+    if (tl.on) {
+      refView.innerHTML = '';
+      await tlLoadInfo();
+      // Back from Pictures: the log's last picture, if the server still keeps its session.
+      if (tl.resume && cur && tl.resume.path === cur.path) {
+        const res = await post('/api/tl/view', { session: tl.resume.session, engine: $('engine').value });
+        if (res.ok) {
+          if (res.query) $('query').value = res.query;
+          tlShow(res, null, true);
+        }
+      }
+    } else {
+      await openStart();
+    }
   }
 
   $('draw').onclick = draw;
@@ -495,6 +950,14 @@ namespace dot_viewer {
     const moved = drag && drag.moved;
     drag = null;
     if (moved || !state) return;
+    const btn = e.target.closest('.tlBtn');
+    if (btn && state.kind === 'timeline') {
+      e.preventDefault();
+      const b = state.buttons.find(b => b.v === parseInt(btn.dataset.v));
+      const g = b ? document.getElementById('v' + b.v) : null;
+      if (b) tlStep('advance', { event: b.e }, g ? screenCentre(g) : null);
+      return;
+    }
     const g = e.target.closest('g.node');
     if (!g) return;
     const kind = g.id.charAt(0), idx = parseInt(g.id.substring(1));
@@ -582,11 +1045,14 @@ namespace dot_viewer {
     return n.charAt(0) === '-' ? { label: n.substring(1), dir: -1 } : { label: n, dir: 1 };
   }
 
-  async function loadReference() {
-    ref.contigs = []; ref.marks = []; ref.ann = []; ref.tracked = []; ref.byNode = new Map(); ref.names = new Map();
-    ref.picked = ref.pickedTwin = null;
+  // keepView: the same reference again with other vertices (a timeline step): keep the zoom, position and selection.
+  async function loadReference(keepView) {
+    const oldNames = ref.contigs.map(c => c.name).join('\n');
     let res = null;
-    try { res = await (await fetch('/api/reference')).json(); } catch (e) { res = null; }
+    const url = tl.on ? '/api/reference?session=' + tl.session : '/api/reference';
+    try { res = await (await fetch(url)).json(); } catch (e) { res = null; }
+    ref.contigs = []; ref.marks = []; ref.ann = []; ref.tracked = []; ref.byNode = new Map(); ref.names = new Map();
+    if (!keepView) ref.picked = ref.pickedTwin = null;
     if (res && res.ok) {
       ref.contigs = res.contigs;
       ref.names = new Map(res.names);
@@ -652,10 +1118,13 @@ namespace dot_viewer {
     $('refInfo').textContent = n ? n + ' sequence' + (n > 1 ? 's' : '') + ', ' + ref.marks.length + ' vertex stretches' +
                                    (ref.ann.length ? ', ' + ref.ann.length + ' annotated intervals' : '') +
                                    trackNames.map(t => ', ' + ref.tracked.filter(a => a.track === t).length + ' ' + t).join('') +
-                                   ' · blue: vertex in the picture, orange: selected' +
+                                   (document.body.classList.contains('timeline')
+                                        ? ' · blue: vertex in the picture, grey: final graph (contigs), orange: selected'
+                                        : ' · blue: vertex in the picture, orange: selected') +
                                    ' · ▶ reference reads the vertex, ◀ its reverse complement'
                                  : 'no reference alignments in this file (vertex/edge tooltips "contig[a:b]->vertex[x,y]")';
-    refFit();
+    if (keepView && n && ref.contigs.map(c => c.name).join('\n') === oldNames) { refClamp(); refRender(); }
+    else refFit();
   }
 
   function refWidth() { return Math.max(100, refView.clientWidth); }
@@ -885,7 +1354,9 @@ namespace dot_viewer {
       if (g) { pickVertex(id, false); centerOn(g); return; }
     }
     let res;
-    if (state && state.kind === 'orig') {
+    if (state && state.kind === 'timeline') {
+      await tlStep('add', { vertex: m.v });
+    } else if (state && state.kind === 'orig') {
       res = await post('/api/add', Object.assign(common(), {
         nodes: state.nodes.join(','), highlight: state.highlight.join(','), vertex: m.v
       }));
@@ -980,11 +1451,10 @@ namespace dot_viewer {
   (async () => {
     const res = await refreshFiles();
     if (res && res.loaded.length) {
-      loadPlaces();
-      loadReference();
-      openTop();
+      openCurrent(res);
     } else {
-      setStatus('No file loaded: choose one in the Files panel on the left.', false);
+      setSideMode(res && !$('modeTl').disabled ? 'timeline' : 'pictures');
+      setStatus('No file loaded: choose one on the left.', false);
     }
   })();
 })();

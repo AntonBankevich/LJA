@@ -47,12 +47,16 @@ namespace multigraph {
         MultiGraph res;
         std::unordered_map<ConstVertexId, VertexId> vmap;
         std::unordered_set<ConstEdgeId> visited;
+        ag::LoadingVertexBucket bucket(1);
+        res.fillBucket(bucket);
         for (const Vertex &v: initial.verticesUnique()) {
             if (to_delete_vertices.find(v.getId()) != to_delete_vertices.end())
                 continue;
-            vmap[v.getId()] = res.addVertex(v).getId();
+            ag::VertexBucket::Subbucket sub = bucket.single(v.getInnerId());
+            vmap[v.getId()] = res.addVertex(v, sub).getId();
             vmap[v.rc().getId()] = vmap[v.getId()]->rc().getId();
         }
+        bucket.release(1);
         for (const Edge &edge: initial.edgesUnique()) {
             if (to_delete.find(edge.getId()) != to_delete.end())
                 continue;
@@ -250,14 +254,23 @@ namespace multigraph {
         std::ifstream is;
         is.open(gfa_file);
         std::unordered_map<std::string, VertexId> vmap;
+//        Saved ids go through a loading bucket, released at the end: segments and links may come in any order.
+        ag::LoadingVertexBucket bucket(1);
+        if (int_ids)
+            res.fillBucket(bucket);
         for (std::string line; getline(is, line);) {
             std::vector<std::string> tokens = ::split(line);
             if (tokens[0] == "S") {
                 std::string name = tokens[1];
-		Sequence seq(tokens[2]);
-		Vertex &newV = int_ids ? res.addVertex(seq, seq.isCanonical() ? std::stoi(name) : -std::stoi(name)) : res.addVertex(seq);
-
-                vmap[name] = newV.getId();
+                Sequence seq(tokens[2]);
+                VertexId newV;
+                if (int_ids) {
+                    ag::VertexBucket::Subbucket sub = bucket.single(std::stoi(name));
+                    newV = res.addVertex(seq, {}, sub).getId();
+                } else {
+                    newV = res.addVertex(seq).getId();
+                }
+                vmap[name] = newV;
             } else if (tokens[0] == "L") {
                 VertexId v1 = vmap[tokens[1]];
                 VertexId v2 = vmap[tokens[3]];
@@ -274,6 +287,8 @@ namespace multigraph {
             }
         }
         is.close();
+        if (int_ids)
+            bucket.release(1);
         return std::move(res);
     }
 

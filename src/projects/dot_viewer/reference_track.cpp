@@ -60,38 +60,66 @@ namespace dot_viewer {
         }
     }
 
-    ReferenceTrack::ReferenceTrack(const DotGraph &graph_, const FoldParams &params) : graph(graph_) {
+    ReferenceTrack::ReferenceTrack(const DotGraph &graph, const FoldParams &params) {
         std::regex len_re(params.length_regex), trunc_re(params.trunc_regex);
         const size_t n = graph.nodeCount();
-        node_length.assign(n, -1);
+        std::vector<Node> nodes(n);
         std::unordered_map<std::string, size_t> by_name;
         for (size_t v = 0; v < n; ++v) {
             by_name[graph.node(v).name] = v;
+            nodes[v].index = v;
+            nodes[v].name = graph.node(v).name;
             const DotAttr *label = findAttr(graph.node(v).attrs, "label");
             double len = 0;
-            if (label && extractNumber(len_re, label->value, len))
-                node_length[v] = len;
+            nodes[v].length = label && extractNumber(len_re, label->value, len) ? len : -1;
+            const DotAttr *tip = findAttr(graph.node(v).attrs, "tooltip");
+            if (tip)
+                nodes[v].tooltip = tip->value;
         }
-        twin.assign(n, -1);
         for (size_t v = 0; v < n; ++v) {
             const std::string &name = graph.node(v).name;
             std::string other = !name.empty() && name[0] == '-' ? name.substr(1) : "-" + name;
             auto it = by_name.find(other);
-            if (it != by_name.end())
-                twin[v] = (long long) it->second;
+            nodes[v].twin = it != by_name.end() ? (long long) it->second : -1;
         }
-
-        std::vector<Fragment> fragments;
-        for (size_t v = 0; v < n; ++v) {
-            const DotAttr *tip = findAttr(graph.node(v).attrs, "tooltip");
-            if (tip)
-                collect(tip->value, false, v, fragments);
-        }
+        std::vector<Edge> edges(graph.edgeCount());
         for (size_t e = 0; e < graph.edgeCount(); ++e) {
+            edges[e].from = graph.edge(e).from;
+            edges[e].to = graph.edge(e).to;
+            const DotAttr *label = findAttr(graph.edge(e).attrs, "label");
+            double t = 0;
+            edges[e].trunc = label && extractNumber(trunc_re, label->value, t) ? t : -1;
             const DotAttr *tip = findAttr(graph.edge(e).attrs, "labeltooltip");
             if (tip)
-                collect(tip->value, true, e, fragments);
+                edges[e].tooltip = tip->value;
         }
+        build(nodes, edges);
+    }
+
+    ReferenceTrack::ReferenceTrack(const std::vector<Node> &nodes, const std::vector<Edge> &edges) {
+        build(nodes, edges);
+    }
+
+    double ReferenceTrack::nodeLength(size_t node) const {
+        auto it = info.find(node);
+        return it == info.end() ? -1 : it->second.length;
+    }
+
+    long long ReferenceTrack::twinOf(size_t node) const {
+        auto it = info.find(node);
+        return it == info.end() ? -1 : it->second.twin;
+    }
+
+    void ReferenceTrack::build(const std::vector<Node> &nodes, const std::vector<Edge> &edges) {
+        for (const Node &node : nodes)
+            info[node.index] = {node.name, node.length, node.twin};
+        std::vector<Fragment> fragments;
+        for (const Node &node : nodes)
+            if (!node.tooltip.empty())
+                collect(node.tooltip, false, node.index, fragments);
+        for (size_t e = 0; e < edges.size(); ++e)
+            if (!edges[e].tooltip.empty())
+                collect(edges[e].tooltip, true, e, fragments);
 
 //        Contigs: lengths from "[a:L-b]", forward ones first in order of appearance.
         std::map<std::string, size_t> contig_index;
@@ -118,14 +146,6 @@ namespace dot_viewer {
             contigs_.push_back({c, length[c].first, length[c].second});
         }
 
-        std::vector<double> trunc(graph.edgeCount(), -1);
-        for (size_t e = 0; e < graph.edgeCount(); ++e) {
-            const DotAttr *label = findAttr(graph.edge(e).attrs, "label");
-            double t = 0;
-            if (label && extractNumber(trunc_re, label->value, t))
-                trunc[e] = t;
-        }
-
         std::vector<ReferenceMark> raw;
         for (const Fragment &f : fragments) {
             if (f.rc && forward.count(f.contig))
@@ -145,8 +165,8 @@ namespace dot_viewer {
             if (!f.on_edge) {
                 parts.push_back({left, right, f.source, f.x, f.y});
             } else {
-                const DotEdge &edge = graph.edge(f.source);
-                double s = node_length[edge.from], fin = node_length[edge.to], t = trunc[f.source];
+                const Edge &edge = edges[f.source];
+                double s = nodeLength(edge.from), fin = nodeLength(edge.to), t = edge.trunc;
                 auto ref = [&](double pos) {return std::min<double>(right, left + std::max(0.0, pos - double(f.x)));};
                 if (s > 0 && double(f.x) < s) {
                     const double to = std::min<double>(f.y, s);
@@ -172,14 +192,14 @@ namespace dot_viewer {
                     p.a = na;
                     p.b = nb;
 //                    The reverse complement contig reads the vertex where the contig reads its twin.
-                    const double vlen = node_length[p.v];
+                    const double vlen = nodeLength(p.v);
                     if (vlen > 0 && double(p.y) <= vlen) {
                         size_t nx = size_t(vlen) - p.y, ny = size_t(vlen) - p.x;
                         p.x = nx;
                         p.y = ny;
                     }
-                    if (twin[p.v] >= 0)
-                        p.v = size_t(twin[p.v]);
+                    if (twinOf(p.v) >= 0)
+                        p.v = size_t(twinOf(p.v));
                 }
                 raw.push_back({ci->second, p.a, p.b, p.v, p.x, p.y, {}});
             }
@@ -284,7 +304,7 @@ namespace dot_viewer {
         for (size_t i = 0; i < marks_.size(); ++i) {
             const ReferenceMark &m = marks_[i];
             os << (i ? "," : "") << "[" << m.contig << "," << m.start << "," << m.end << "," << m.node << ","
-               << twin[m.node] << "," << (long long) std::max(0.0, node_length[m.node]) << "," << m.x << "," << m.y
+               << twinOf(m.node) << "," << (long long) std::max(0.0, nodeLength(m.node)) << "," << m.x << "," << m.y
                << ",[";
             for (size_t k = 0; k < m.pieces.size(); ++k)
                 os << (k ? "," : "") << "[" << m.pieces[k].start << "," << m.pieces[k].end << "," << m.pieces[k].x
@@ -298,8 +318,11 @@ namespace dot_viewer {
             named.push_back(m.node);
         std::sort(named.begin(), named.end());
         named.erase(std::unique(named.begin(), named.end()), named.end());
-        for (size_t i = 0; i < named.size(); ++i)
-            os << (i ? "," : "") << "[" << named[i] << ",\"" << jsonEscape(graph.node(named[i]).name) << "\"]";
+        for (size_t i = 0; i < named.size(); ++i) {
+            auto it = info.find(named[i]);
+            const std::string name = it == info.end() ? "#" + std::to_string(named[i]) : it->second.name;
+            os << (i ? "," : "") << "[" << named[i] << ",\"" << jsonEscape(name) << "\"]";
+        }
         os << "],\"annotations\":[";
         for (size_t i = 0; i < annotations_.size(); ++i) {
             const ReferenceAnnotation &a = annotations_[i];

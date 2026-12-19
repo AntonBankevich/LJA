@@ -40,6 +40,10 @@ TEST(SelfRcCore, ResolveAndMergeKeepEverythingConsistent) {
         RandomDBG rdbg(genome, 21);
         std::unique_ptr<spg::Supregraph> spg_holder;
         ag::DLLAlignmentStorage dll(rdbg.dbg);
+        ag::AlignedReadStorage storage(rdbg.dbg, ExtractAndAlignReads(rdbg, 2 * genome.size() / 10, 100, 1, seed + 200));
+        std::map<std::string, std::string> before = ReadSeqSnapshot(storage);
+        ag::MergeAllToEdges(QuietLogger(), 1, rdbg.dbg);
+//        Paths are aligned to the condensed DBG (as PrepareDLLPathTracker does).
         {
             dbg::KmerIndex index(rdbg.dbg);
             index.fillAnchors(QuietLogger(), 1, rdbg.dbg, 2);
@@ -48,9 +52,6 @@ TEST(SelfRcCore, ResolveAndMergeKeepEverythingConsistent) {
             ASSERT_FALSE(al.empty()) << "seed=" << seed;
             dll.addContig(contig, al);
         }
-        ag::AlignedReadStorage storage(rdbg.dbg, ExtractAndAlignReads(rdbg, 2 * genome.size() / 10, 100, 1, seed + 200));
-        std::map<std::string, std::string> before = ReadSeqSnapshot(storage);
-        ag::MergeAllToEdges(QuietLogger(), 1, rdbg.dbg);
         rdbg.dbg.disableHashing();
         spg_holder.reset(new spg::Supregraph(spg::Supregraph::FromDBG(QuietLogger(), 1, std::move(rdbg.dbg))));
         spg::Supregraph &spg = *spg_holder;

@@ -70,17 +70,21 @@ namespace dbg {
 
         const hashing::RollingHash &hasher() const {return hasher_;}
 
-        Vertex &addKmerVertex(const hashing::KWH &kwh, Vertex::id_type id = 0) {
-            Vertex &res = AssemblyGraph::addVertex(kwh.getSeq(getK()), VertexData::DBGData(kwh.hash()), id);
-            return res;
+        Vertex &addKmerVertex(const hashing::KWH &kwh) {
+            return AssemblyGraph::addVertex(kwh.getSeq(getK()), VertexData::DBGData(kwh.hash()));
         }
 
-        Vertex &addKmerVertex(const Sequence &kmer, Vertex::id_type id = 0) {
-            return addKmerVertex(hashing::MovingKWH(hasher_, kmer, 0), id);
+//        With a saved id: sub is the LoadingVertexBucket's subbucket for it.
+        Vertex &addKmerVertex(const hashing::KWH &kwh, ag::VertexBucket::Subbucket &sub) {
+            return AssemblyGraph::addVertex(kwh.getSeq(getK()), VertexData::DBGData(kwh.hash()), sub);
         }
 
-        Vertex &addKmerVertex(hashing::htype hash, Vertex::id_type id = 0) {
-            return this->addVertexPair(VertexData::DBGData(hash), id);
+        Vertex &addKmerVertex(const Sequence &kmer) {
+            return addKmerVertex(hashing::MovingKWH(hasher_, kmer, 0));
+        }
+
+        Vertex &addKmerVertex(hashing::htype hash) {
+            return this->addVertexPair(VertexData::DBGData(hash));
         }
     };
 

@@ -11,7 +11,11 @@ int main(int argc, char **argv) {
     multigraph::MultiGraph mg;
     //multigraph::MultiGraph mg = mmg.DBG();
 
-    multigraph::Vertex &v = mg.addVertex(Sequence("AT"), 23);
+    ag::LoadingVertexBucket bucket(1);
+    mg.fillBucket(bucket);
+    ag::VertexBucket::Subbucket sub = bucket.single(23);
+    multigraph::Vertex &v = mg.addVertex(Sequence("AT"), {}, sub);
+    bucket.release(1);
     auto &e1 = mg.addEdge(v, v, Sequence("ATATAT"));
     auto &e2 = mg.addEdge(v, v, Sequence("ATCAT"));
     IdIndex<multigraph::Vertex> index(mg.vertices().begin(), mg.vertices().end());

@@ -3,6 +3,8 @@
 #include "gtest/gtest.h"
 #include "assembly_graph/multiplicity_network.hpp"
 #include <cmath>
+#include <iostream>
+#include <random>
 
 using ag::MultiplicityNetwork;
 
@@ -155,4 +157,58 @@ TEST(MultiplicityNetwork, NonConvexCostsAreConvexified) {
     size_t m = net.multiplicity(arc);
     EXPECT_TRUE(m == 1 || m == 3);
     EXPECT_NEAR(net.totalCost(), 0, 1e-6);
+}
+
+//    unitChangeCost answers like changeCost(+-1) on random networks shaped like short components: vertices with random
+//    convex costs (min multiplicity 0 or 1), random free arcs (loops and parallel ones included), costly ends at some
+//    vertices and sometimes bounded ends.
+TEST(MultiplicityNetwork, IndexedChangeCostMatchesSearch) {
+    std::mt19937 rng(17);
+    std::uniform_real_distribution<double> unit(0, 1);
+    size_t routes[3] = {0, 0, 0};
+    for (size_t round = 0; round < 300; round++) {
+        MultiplicityNetwork net;
+        const size_t n = 2 + rng() % 25;
+        std::vector<size_t> in(n), out(n), arc(n);
+        for (size_t i = 0; i < n; i++) {
+            in[i] = net.addNode();
+            out[i] = net.addNode();
+            const size_t min_mult = rng() % 2;
+            std::vector<double> costs;
+            for (size_t m = min_mult; m <= 5; m++)
+                costs.push_back(std::round(unit(rng) * 40) / 4);
+            arc[i] = net.addLongArc(in[i], out[i], costs, min_mult);
+            if (rng() % 2)
+                net.addStart(in[i], double(1 + rng() % 30));
+            if (rng() % 2)
+                net.addEnd(out[i], double(1 + rng() % 30));
+        }
+        const size_t free_arcs = n + rng() % (2 * n);
+        for (size_t j = 0; j < free_arcs; j++)
+            net.addFreeArc(out[rng() % n], in[rng() % n]);
+        if (rng() % 3 == 0) {
+            const size_t amount = 1 + rng() % 2;
+            net.addBoundedStart(in[rng() % n], amount);
+            net.addBoundedEnd(out[rng() % n], amount);
+        }
+        if (!net.solve())
+            continue;
+        net.indexChangeCosts();
+        for (double cap : {30.0, 1e6})
+            for (size_t i = 0; i < n; i++)
+                for (bool increase : {true, false}) {
+                    MultiplicityNetwork::CostRoute route;
+                    const double indexed = net.unitChangeCost(arc[i], increase, cap, &route);
+                    const double searched = net.changeCost(arc[i], increase ? 1 : -1, cap);
+                    routes[size_t(route)]++;
+                    if (std::isinf(searched))
+                        EXPECT_TRUE(std::isinf(indexed)) << "round " << round << " arc " << i << " up " << increase;
+                    else
+                        EXPECT_NEAR(indexed, searched, 1e-6) << "round " << round << " arc " << i << " up "
+                                                             << increase;
+                }
+    }
+    EXPECT_GT(routes[size_t(MultiplicityNetwork::CostRoute::hub)], 0u);
+    EXPECT_GT(routes[size_t(MultiplicityNetwork::CostRoute::block)], 0u);
+    std::cout << "routes: hub " << routes[0] << ", block " << routes[1] << ", fallback " << routes[2] << std::endl;
 }

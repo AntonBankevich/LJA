@@ -249,12 +249,13 @@ TEST(ListenerInvariantsDeathTest, SuffixTrackerRejectsConversion) {
 }
 
 // DLLAlignmentStorage ("honest path tracking") is designed to keep a contig's alignment valid even as
-// parts of the path are deleted. Track the random genome's own path through the graph, then subject the
-// graph to merges AND edge deletions, and check after each that the tracked alignment stays valid (no
-// fragment ever references a deleted edge/vertex; the path just loses the deleted stretches).
+// parts of the path are deleted. Track the random genome's own path through the condensed graph, then delete
+// edges, and check after each deletion that the tracked alignment stays valid (no node ever references a deleted
+// edge/vertex; the path just loses the deleted stretches).
 TEST(ListenerInvariants, DLLAlignmentToleratesDeletions) {
     RandomDBG rdbg(RandomGenome(400, 1), K);
     ag::DLLAlignmentStorage dll(rdbg.dbg);
+    ag::MergeAllToEdges(QuietLogger(), 1, rdbg.dbg);
 
     // Align the genome to its own graph and register that path with the tracker (as PrepareDLLPathTracker
     // does in the real pipeline: carefulAlign -> addContig), while the graph is still a hashed DBG.
@@ -265,10 +266,6 @@ TEST(ListenerInvariants, DLLAlignmentToleratesDeletions) {
     ASSERT_FALSE(al.empty());
     dll.addContig(genome, al);
     ASSERT_TRUE(dll.checkConsistency(std::cerr)) << "initial";
-
-    // Merge operation: unbranching runs collapse; the tracked path must follow onto the merged edges.
-    ag::MergeAllToEdges(QuietLogger(), 1, rdbg.dbg);
-    EXPECT_TRUE(dll.checkConsistency(std::cerr)) << "after MergeAllToEdges";
 
     // Delete a selection of edges the path may run through. Each deletion fires fireDeleteEdge, which
     // must drop exactly the fragments on that edge and leave the rest of the path valid.

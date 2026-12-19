@@ -3,11 +3,14 @@
 // Usage: dot_viewer [<graph.dot>] [--dir DIR ...] [--port 8080] [--host 127.0.0.1]
 // Then open http://<host>:<port>/ in a browser. Subgraphs are rendered server-side with graphviz. Several files can be
 // loaded and switched between in the page; the dot files under the browse directories are offered for loading.
+// Operation logs (<stage>/operation_log directories) are offered too: they open as a timeline, a picture of the graph at
+// some moment of the run that can be moved forward vertex by vertex (see timeline.hpp).
 
 #include "dot_graph.hpp"
 #include "fold.hpp"
 #include "http_server.hpp"
 #include "reference_track.hpp"
+#include "timeline.hpp"
 #include "viewer_page.hpp"
 
 #include <sys/stat.h>
@@ -33,6 +36,12 @@ using namespace dot_viewer;
 
 namespace {
     const std::set<std::string> ENGINES = {"dot", "neato", "fdp", "sfdp", "twopi", "circo"};
+    /// Files with more vertices open without a picture (a query or the Folded graph button draws one), and the
+    /// startup does not fold them in advance.
+    const size_t AUTO_FOLD_MAX_NODES = 20000;
+    /// Places of interest from --places: names <chrom>_<from>_<to>_<kind>, offered as presets that draw the reference
+    /// window chrom:from-to (runs tracking the whole reference with --reference).
+    std::vector<std::string> places;
 
     std::string readFile(const std::string &path) {
         std::ifstream in(path, std::ios::binary);
@@ -235,17 +244,35 @@ namespace {
         return {(long long) st.st_mtim.tv_sec * 1000000000LL + st.st_mtim.tv_nsec, (long long) st.st_size};
     }
 
-    /// A loaded dot file with its foldings and reference alignments, and the file's stamp when it was read.
+    /// An operation log: a directory with index.tsv (ag::OperationLog), given as the directory or its index.tsv.
+    bool isOperationLog(const std::string &path) {
+        namespace fs = std::experimental::filesystem;
+        std::error_code ec;
+        if (fs::path(path).filename() == "index.tsv")
+            return fs::is_regular_file(path, ec);
+        return fs::is_directory(path, ec) && fs::is_regular_file(fs::path(path) / "index.tsv", ec);
+    }
+
+    /// A loaded dot file with its foldings and reference alignments, and the file's stamp when it was read; or a loaded
+    /// operation log (timeline, then graph, folds and reference are null).
     struct Document {
         std::string path;
         FileStamp stamp;
         std::unique_ptr<DotGraph> graph;
         std::unique_ptr<FoldCache> folds;
         std::unique_ptr<ReferenceTrack> reference;
+        std::unique_ptr<TimelineDocument> timeline;
 
         Document(const std::string &path_, const FoldParams &params) : path(path_), stamp(stampOf(path_)) {
             auto start = std::chrono::steady_clock::now();
             std::cerr << "Loading " << path << " ..." << std::endl;
+            if (isOperationLog(path)) {
+                timeline = std::make_unique<TimelineDocument>(ChainedLogDirs(path));
+                double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+                std::cerr << "Indexed the operation log (" << timeline->logDirs().size() << " stages) in " << secs
+                          << "s" << std::endl;
+                return;
+            }
             graph = std::make_unique<DotGraph>(path);
             double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
             std::cerr << "Loaded " << graph->nodeCount() << " vertices and " << graph->edgeCount() << " edges in "
@@ -365,9 +392,21 @@ namespace {
             os << "{\"ok\":true,\"current\":" << (snapshot.empty() ? -1 : (long long) cur) << ",\"loaded\":[";
             for (size_t i = 0; i < snapshot.size(); ++i) {
                 const Document &d = *snapshot[i];
+                const size_t nodes = d.timeline ? d.timeline->index().vertices().size() : d.graph->nodeCount();
+                const size_t edges = d.timeline ? d.timeline->index().edges().size() : d.graph->edgeCount();
                 os << (i ? "," : "") << "{\"id\":" << i << ",\"path\":\"" << jsonEscape(d.path) << "\",\"name\":\""
-                   << jsonEscape(baseName(d.path)) << "\",\"nodes\":" << d.graph->nodeCount() << ",\"edges\":"
-                   << d.graph->edgeCount() << ",\"changed\":" << (stampOf(d.path) == d.stamp ? "false" : "true") << "}";
+                   << jsonEscape(baseName(d.path)) << "\",\"nodes\":" << nodes << ",\"edges\":" << edges
+                   << ",\"timeline\":" << (d.timeline ? "true" : "false")
+                   << ",\"changed\":" << (stampOf(d.path) == d.stamp ? "false" : "true");
+//                An operation log: the log directories of the stages it shows, in order.
+                if (d.timeline) {
+                    os << ",\"logs\":[";
+                    const std::vector<std::string> &logs = d.timeline->logDirs();
+                    for (size_t j = 0; j < logs.size(); ++j)
+                        os << (j ? "," : "") << "\"" << jsonEscape(logs[j]) << "\"";
+                    os << "]";
+                }
+                os << "}";
             }
             os << "],\"available\":[";
             std::vector<std::string> files = availableFiles();
@@ -401,7 +440,8 @@ namespace {
             return path;
         }
 
-        /// The .dot files under the browse directories (at most 8 levels deep), sorted by path.
+        /// The .dot files and operation log directories under the browse directories (at most 8 levels deep), sorted by
+        /// path.
         std::vector<std::string> availableFiles() const {
             namespace fs = std::experimental::filesystem;
             std::vector<std::string> res;
@@ -414,6 +454,9 @@ namespace {
                         it.disable_recursion_pending();
                     if (fs::is_regular_file(it->status()) && it->path().extension() == ".dot")
                         res.push_back(it->path().string());
+                    if (fs::is_regular_file(it->status()) && it->path().filename() == "index.tsv" &&
+                        it->path().parent_path().filename() == "operation_log")
+                        res.push_back(it->path().parent_path().string());
                 }
             }
             std::sort(res.begin(), res.end());
@@ -457,6 +500,8 @@ namespace {
 
 //    Requests about the current document's graph.
     HttpResponse handleGraph(const Document &doc, const HttpRequest &req);
+//    Requests about the current document's operation log (its timeline sessions).
+    HttpResponse handleTimeline(TimelineDocument &doc, const HttpRequest &req);
 
     HttpResponse handle(Workspace &ws, const HttpRequest &req) {
         if (req.path == "/" || req.path == "/index.html") {
@@ -492,8 +537,110 @@ namespace {
         }
         std::shared_ptr<Document> doc = ws.current();
         if (!doc)
-            return errorResponse("No file loaded: choose one in the Files panel");
+            return errorResponse("No file loaded: choose one on the left");
+        if (doc->timeline) {
+            try {
+                return handleTimeline(*doc->timeline, req);
+            } catch (const std::exception &e) {
+                return errorResponse(e.what());
+            }
+        }
         return handleGraph(*doc, req);
+    }
+
+    /// The picture of a timeline session with its advance buttons and part controls.
+    HttpResponse renderTimeline(TimelineDocument &doc, size_t id, const std::string &engine) {
+        std::string dot_text, controls, message;
+        std::vector<size_t> nodes, open;
+        {
+            std::lock_guard<std::mutex> guard(doc.lock());
+            TimelineSession *s = doc.session(id);
+            if (s == nullptr)
+                return errorResponse("Unknown session: start a new one with Draw");
+            dot_text = s->dot();
+            controls = s->controlsJson() + ",\"query\":\"" + jsonEscape(s->startQuery()) + "\"";
+            message = s->lastMessage();
+            nodes.assign(s->picture().begin(), s->picture().end());
+            const std::vector<Idx> f = s->frontier();
+            open.assign(f.begin(), f.end());
+        }
+        if (nodes.empty())
+            return jsonResponse("{\"ok\":true,\"kind\":\"timeline\",\"session\":" + std::to_string(id) +
+                                ",\"svg\":\"<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'></svg>\""
+                                ",\"dot\":\"\",\"nodes\":[],\"frontier\":[],\"highlight\":[],\"truncated\":false,"
+                                "\"message\":\"" + jsonEscape(message + " The picture is empty.") + "\"," +
+                                controls + "}");
+        const std::string svg = renderSvg(dot_text, engine);
+        std::ostringstream os;
+        os << "{\"ok\":true,\"kind\":\"timeline\",\"session\":" << id << ",\"svg\":\"" << jsonEscape(svg)
+           << "\",\"dot\":\"" << jsonEscape(dot_text) << "\",\"nodes\":";
+        writeIndexArray(os, nodes);
+        os << ",\"frontier\":";
+        writeIndexArray(os, open);
+        os << ",\"highlight\":[],\"truncated\":false,\"message\":\"" << jsonEscape(message) << "\"," << controls
+           << "}";
+        return jsonResponse(os.str());
+    }
+
+    HttpResponse handleTimeline(TimelineDocument &doc, const HttpRequest &req) {
+        const std::string engine = getString(req, "engine", "dot");
+        const size_t id = getNumber(req, "session", 0);
+        if (req.path == "/api/info")
+            return jsonResponse("{\"timeline\":true,\"nodes\":" + std::to_string(doc.index().vertices().size()) +
+                                ",\"edges\":" + std::to_string(doc.index().edges().size()) + "}");
+        if (req.path == "/api/tl/info") {
+            std::ostringstream os;
+            os << "{\"places\":[";
+            for (size_t i = 0; i < places.size(); i++)
+                os << (i ? "," : "") << "\"" << jsonEscape(places[i]) << "\"";
+            os << "]," << doc.infoJson().substr(1);
+            return jsonResponse(os.str());
+        }
+        if (req.path == "/api/places")
+            return jsonResponse("{\"ok\":true,\"places\":[]}");
+        if (req.path == "/api/reference") {
+            if (id == 0)
+                return jsonResponse("{\"ok\":true,\"contigs\":[],\"marks\":[],\"names\":[],\"annotations\":[]}");
+            return jsonResponse(doc.referenceJson(id));
+        }
+        if (req.path == "/api/fold")
+            return errorResponse("An operation log has no folded view: start a picture with Draw");
+        if (req.path == "/api/tl/start") {
+            const size_t sid = doc.startSession(uint32_t(getNumber(req, "part", 0)), getString(req, "query"),
+                                                getNumber(req, "radius", 1),
+                                                std::max<size_t>(1, getNumber(req, "limit", 300)));
+            return renderTimeline(doc, sid, engine);
+        }
+        {
+            std::lock_guard<std::mutex> guard(doc.lock());
+            TimelineSession *s = doc.session(id);
+            if (s == nullptr)
+                return errorResponse("Unknown session: start a new one with Draw");
+            const size_t vertex = getNumber(req, "vertex", size_t(-1));
+            const bool valid_vertex = vertex < doc.index().vertices().size();
+            if (req.path == "/api/tl/advance") {
+                if (!s->advance(Idx(getNumber(req, "event", size_t(-1)))))
+                    return errorResponse("This event can not be applied now");
+            } else if (req.path == "/api/tl/advance_all") {
+                s->advanceAll(getNumber(req, "max", 2000));
+            } else if (req.path == "/api/tl/next") {
+                if (!s->nextPart())
+                    return errorResponse("This is the last part of the log");
+            } else if (req.path == "/api/tl/undo") {
+                if (!s->undo())
+                    return errorResponse("Nothing to undo");
+            } else if (req.path == "/api/tl/expand" && valid_vertex) {
+                s->expand(Idx(vertex));
+            } else if (req.path == "/api/tl/add" && valid_vertex) {
+                s->add(Idx(vertex));
+            } else if (req.path != "/api/tl/view") {
+                HttpResponse resp;
+                resp.status = 404;
+                resp.body = "Not found";
+                return resp;
+            }
+        }
+        return renderTimeline(doc, id, engine);
     }
 
     HttpResponse handleGraph(const Document &doc, const HttpRequest &req) {
@@ -510,7 +657,8 @@ namespace {
         if (req.path == "/api/info") {
             std::ostringstream os;
             os << "{\"nodes\":" << graph.nodeCount() << ",\"edges\":" << graph.edgeCount()
-               << ",\"long\":" << fmtNumber(folds.defaultThreshold()) << "}";
+               << ",\"long\":" << fmtNumber(folds.defaultThreshold()) << ",\"auto_fold_max\":" << AUTO_FOLD_MAX_NODES
+               << "}";
             return jsonResponse(os.str());
         }
         if (req.path == "/api/places") {
@@ -547,6 +695,14 @@ namespace {
                     return errorResponse("Unknown place " + query);
                 sel.nodes = it->nodes;
                 sel.message = it->title;
+            } else if (mode == "all") { // a small file drawn whole, without folding
+                if (graph.nodeCount() > limit)
+                    return errorResponse("The graph has " + std::to_string(graph.nodeCount()) +
+                                         " vertices, more than the limit " + std::to_string(limit));
+                sel.nodes.resize(graph.nodeCount());
+                for (size_t v = 0; v < sel.nodes.size(); v++)
+                    sel.nodes[v] = v;
+                sel.message = "The whole graph.";
             } else if (mode == "path") {
                 sel = graph.selectPath(query, radius, limit);
             } else {
@@ -613,6 +769,22 @@ int main(int argc, char **argv) {
             fold_params.tip_min_coverage = std::atof(argv[++i]);
         } else if (arg == "--dump-top" && has_value) {
             dump_top = argv[++i];
+        } else if (arg == "--places" && has_value) {
+            std::ifstream in(argv[++i]);
+            for (std::string line; std::getline(in, line);)
+                if (!line.empty())
+                    places.push_back(line.substr(0, line.find_first_of(" \t")));
+        } else if (arg == "--check-log" && has_value) {
+//            Indexes an operation log (with the later stages of its run) and prints the counters: the replay must
+//            explain every dump (all "dump ..." and "... without ..." counters absent).
+            try {
+                OperationIndex ix(ChainedLogDirs(argv[++i]));
+                std::cout << ix.stats();
+                return 0;
+            } catch (const std::exception &e) {
+                std::cerr << "Error: " << e.what() << std::endl;
+                return 1;
+            }
         } else if (arg == "-h" || arg == "--help") {
             help = true;
             break;
@@ -640,29 +812,41 @@ int main(int argc, char **argv) {
                   << "  --trunc-regex RE      sequence an edge adds beyond its start vertex, from its label (default "
                   << fold_params.trunc_regex << ")\n"
                   << "  --tip-coverage COV    dead ends with at least this coverage stay unfolded (default "
-                  << fold_params.tip_min_coverage << ")\n";
+                  << fold_params.tip_min_coverage << ")\n"
+                  << "  --places FILE         places of interest, a name <chrom>_<from>_<to>_<kind> per line: timeline\n"
+                  << "                        presets drawing the reference window chrom:from-to (--reference runs)\n"
+                  << "  --check-log DIR       index an operation log (and the later stages of its run), print its\n"
+                  << "                        counters and exit\n"
+                  << "The file may also be an operation log directory (<stage>/operation_log, written with\n"
+                  << "--operation-log true): its timeline is opened, with the logs of the run's later stages.\n";
         return 1;
     }
     try {
         Workspace ws(fold_params, dirs);
-        if (!path.empty()) {
+        if (!path.empty() && isOperationLog(path)) {
+            ws.open(path);
+        } else if (!path.empty()) {
             std::shared_ptr<Document> doc = ws.open(path);
-            std::shared_ptr<const FoldedGraph> folded = doc->folds->get(fold_params.long_threshold);
-            if (!dump_top.empty()) {
-                size_t hidden = 0;
-                std::ofstream(dump_top) << folded->topDot(false, hidden);
-                std::cerr << "Wrote folded graph to " << dump_top << std::endl;
-                return 0;
-            }
-            // Start rendering the default top view now: for big graphs graphviz takes a while.
-            std::thread([doc, folded]() {
-                try {
-                    renderFoldView(*folded, "top", "dot", true);
-                    std::cerr << "Folded graph rendered" << std::endl;
-                } catch (const std::exception &e) {
-                    std::cerr << "Rendering folded graph failed: " << e.what() << std::endl;
+            if (dump_top.empty() && doc->graph->nodeCount() > AUTO_FOLD_MAX_NODES) {
+                std::cerr << "Large graph: not folded in advance" << std::endl;
+            } else {
+                std::shared_ptr<const FoldedGraph> folded = doc->folds->get(fold_params.long_threshold);
+                if (!dump_top.empty()) {
+                    size_t hidden = 0;
+                    std::ofstream(dump_top) << folded->topDot(false, hidden);
+                    std::cerr << "Wrote folded graph to " << dump_top << std::endl;
+                    return 0;
                 }
-            }).detach();
+                // Start rendering the default top view now: for big graphs graphviz takes a while.
+                std::thread([doc, folded]() {
+                    try {
+                        renderFoldView(*folded, "top", "dot", true);
+                        std::cerr << "Folded graph rendered" << std::endl;
+                    } catch (const std::exception &e) {
+                        std::cerr << "Rendering folded graph failed: " << e.what() << std::endl;
+                    }
+                }).detach();
+            }
         }
         for (const std::string &dir : dirs)
             std::cerr << "Offering the dot files under " << dir << std::endl;

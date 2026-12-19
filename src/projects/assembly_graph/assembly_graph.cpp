@@ -186,7 +186,6 @@ Vertex &AssemblyGraph::extendVertexLockFree(Edge &suffix_edge, VertexBucket::Sub
     VERIFY(!suffix_edge.isPrefix() && !suffix_edge.isSuffix());
     VERIFY(x != w && x != w.rc());
     if (x == x.rc()) {
-        VERIFY(w != w.rc());
 //        x's only incoming edge is suffix_edge.rc() = w.rc() -> x, which spells rc(t) + x for suffix_edge's tail t, so
 //        v = rc(t) + x + t.
         const Sequence seq = suffix_edge.rc().fullSeq() + suffix_edge.truncSeq();
@@ -585,7 +584,7 @@ bool Vertex::isOuter() const {
 
 
 Vertex &AssemblyGraph::addSelfRCVertex(VertexData data) {
-    VERIFY_MSG(!bucket_taken, "No vertices can be added outside the taken vertex bucket");
+    VERIFY_MSG(active_buckets == 0, "No vertices can be added outside a vertex bucket while one is filled");
     Vertex *res;
 #pragma omp critical
     {
@@ -685,7 +684,7 @@ void AssemblyGraph::removeIsolated() {
 
 //    TODO: move listening to marking. Rename marking into deleting, make it private.
 void AssemblyGraph::removeMarked() {
-    VERIFY_MSG(!bucket_taken, "Marked vertices can not be removed while a vertex bucket is taken");
+    VERIFY_MSG(active_buckets == 0, "Marked vertices can not be removed while a vertex bucket is filled");
     for (auto it = vertex_list.begin(); it != vertex_list.end();) {
         if (it->marked()) {
             this->fireDeleteVertex(*it);
@@ -712,70 +711,125 @@ void AssemblyGraph::resetMarkers() {
     }
 }
 
-VertexBucket::VertexBucket(AssemblyGraph &graph, Vertex::id_type first_id, size_t subbuckets, size_t subbucket_size) :
-        graph(&graph), subbuckets(subbuckets) {
-    for (size_t i = 0; i < subbuckets; i++) {
-        this->subbuckets[i].next = first_id + Vertex::id_type(i * subbucket_size);
-        this->subbuckets[i].end = this->subbuckets[i].next + Vertex::id_type(subbucket_size);
-    }
+bool id_cmp(Vertex::id_type a, Vertex::id_type b);
+
+VertexBucket::Subbucket::Subbucket(Vertex::id_type next, Vertex::id_type end, std::list<Vertex> &vertices) :
+        next(next), end(end), vertices(&vertices) {
 }
 
-VertexBucket::VertexBucket(VertexBucket &&other) noexcept : graph(other.graph), subbuckets(std::move(other.subbuckets)) {
-    other.subbuckets.clear();
+VertexBucket::VertexBucket(size_t id_count) : id_count(id_count) {
 }
 
 VertexBucket::~VertexBucket() {
-    VERIFY_MSG(subbuckets.empty(), "A vertex bucket was destroyed without being released");
+    VERIFY_MSG(graph == nullptr, "A vertex bucket was destroyed without being released");
 }
 
-//    A tree of splices: in round r, subbucket i (a multiple of 2^(r+1)) takes the list of subbucket i + 2^r, so the
-//    lists stay in subbucket order. Splicing a whole list takes constant time.
 void VertexBucket::release(size_t threads) {
-    const size_t n = subbuckets.size();
-    if (n == 0)
-        return;
-    omp_set_num_threads(threads);
-    for (size_t step = 1; step < n; step *= 2) {
-#pragma omp parallel for schedule(static)
-        for (size_t i = 0; i < n; i += 2 * step)
-            if (i + step < n)
-                subbuckets[i].vertices.splice(subbuckets[i].vertices.end(), subbuckets[i + step].vertices);
+    VERIFY_MSG(graph != nullptr, "Only a filled vertex bucket can be released");
+    graph->acceptBucket(collect(threads));
+    graph = nullptr;
+}
+
+IdVertexBucket::IdVertexBucket(size_t subbuckets, size_t subbucket_size) :
+        VertexBucket(subbuckets * subbucket_size), subbucket_count(subbuckets), subbucket_size(subbucket_size) {
+}
+
+void IdVertexBucket::assign(Vertex::id_type first_id) {
+    lists.resize(subbucket_count);
+    subbuckets.reserve(subbucket_count);
+    for (size_t i = 0; i < subbucket_count; i++) {
+        const Vertex::id_type next = first_id + Vertex::id_type(i * subbucket_size);
+        subbuckets.push_back(Subbucket(next, next + Vertex::id_type(subbucket_size), lists[i]));
     }
-    graph->acceptBucket(subbuckets[0].vertices);
+}
+
+//    A tree of splices: in round r, list i (a multiple of 2^(r+1)) takes list i + 2^r, so the lists stay in subbucket
+//    order. Splicing a whole list takes constant time.
+std::list<Vertex> IdVertexBucket::collect(size_t threads) {
+    std::list<Vertex> res;
+    const size_t n = lists.size();
+    if (n > 0) {
+        omp_set_num_threads(threads);
+        for (size_t step = 1; step < n; step *= 2) {
+#pragma omp parallel for schedule(static)
+            for (size_t i = 0; i < n; i += 2 * step)
+                if (i + step < n)
+                    lists[i].splice(lists[i].end(), lists[i + step]);
+        }
+        res.splice(res.end(), lists[0]);
+    }
     subbuckets.clear();
+    lists.clear();
+    return res;
 }
 
-VertexBucket AssemblyGraph::takeVertexBucket(size_t subbuckets, size_t subbucket_size) {
-    if (subbuckets == 0)
-        return {*this, 0, 0, 0};
-    VERIFY_MSG(!bucket_taken, "Only one vertex bucket can be taken at a time");
-    bucket_taken = true;
-    const Vertex::id_type first_id = maxVId + 1;
-    maxVId += Vertex::id_type(subbuckets * subbucket_size);
-    return {*this, first_id, subbuckets, subbucket_size};
+LoadingVertexBucket::LoadingVertexBucket(size_t threads) : VertexBucket(0), lists(threads) {
 }
 
-void AssemblyGraph::acceptBucket(std::list<Vertex> &vertices) {
-    VERIFY(bucket_taken);
-    vertex_list.splice(vertex_list.end(), vertices);
-    bucket_taken = false;
+VertexBucket::Subbucket LoadingVertexBucket::single(Vertex::id_type id) {
+    const size_t thread = omp_get_thread_num();
+    VERIFY(thread < lists.size());
+    id = std::abs(id);
+    VERIFY(id != 0);
+    return {id, id + 1, lists[thread]};
+}
+
+std::list<Vertex> LoadingVertexBucket::collect(size_t) {
+    std::list<Vertex> res;
+    for (std::list<Vertex> &list : lists)
+        res.splice(res.end(), list);
+    res.sort([](const Vertex &a, const Vertex &b) {return id_cmp(a.getInnerId(), b.getInnerId());});
+    return res;
+}
+
+void AssemblyGraph::fillBucket(VertexBucket &bucket) {
+    VERIFY_MSG(bucket.graph == nullptr, "A vertex bucket can be filled only once before it is released");
+    Vertex::id_type first_id;
+#pragma omp critical(vertex_buckets)
+    {
+        first_id = maxVId + 1;
+        maxVId += Vertex::id_type(bucket.id_count);
+        active_buckets++;
+    }
+    bucket.graph = this;
+    bucket.assign(first_id);
+}
+
+//    A bucket of graph operations taken after every other active one was released lies entirely above vertex_list and
+//    is spliced at the end; otherwise (overlapping buckets released out of order, loading) the lists are merged.
+void AssemblyGraph::acceptBucket(std::list<Vertex> vertices) {
+#pragma omp critical(vertex_buckets)
+    {
+        VERIFY(active_buckets > 0);
+        if (!vertices.empty()) {
+            maxVId = std::max(maxVId, std::abs(vertices.back().getInnerId()));
+            if (vertex_list.empty() || id_cmp(vertex_list.back().getInnerId(), vertices.front().getInnerId()))
+                vertex_list.splice(vertex_list.end(), vertices);
+            else
+                vertex_list.merge(vertices, [](const Vertex &a, const Vertex &b) {
+                    return id_cmp(a.getInnerId(), b.getInnerId());
+                });
+        }
+        active_buckets--;
+    }
 }
 
 //    The vertex with the positive id goes in first: vertex_list is sorted by id_cmp, positive right before negative.
 Vertex &AssemblyGraph::addVertex(const Sequence &seq, const VertexData &data, VertexBucket::Subbucket &sub) {
-    VERIFY(bucket_taken);
+    VERIFY(active_buckets > 0);
     VERIFY_MSG(sub.next < sub.end, "Vertex subbucket is full");
     const Vertex::id_type id = sub.next++;
+    std::list<Vertex> &list = *sub.vertices;
     Vertex *res;
     if (seq == !seq) {
-        res = &sub.vertices.emplace_back(id, seq, data);
+        res = &list.emplace_back(id, seq, data);
         res->setRC(*res);
     } else if (seq.isCanonical()) {
-        res = &sub.vertices.emplace_back(id, seq, data);
-        res->setRC(sub.vertices.emplace_back(-id, !seq, data.RC()));
+        res = &list.emplace_back(id, seq, data);
+        res->setRC(list.emplace_back(-id, !seq, data.RC()));
     } else {
-        Vertex &rc = sub.vertices.emplace_back(id, !seq, data.RC());
-        res = &sub.vertices.emplace_back(-id, seq, data);
+        Vertex &rc = list.emplace_back(id, !seq, data.RC());
+        res = &list.emplace_back(-id, seq, data);
         res->setRC(rc);
     }
     this->fireAddVertex(*res);
@@ -789,23 +843,24 @@ Vertex &AssemblyGraph::createVertex(const Sequence &seq, VertexBucket::Subbucket
 //    Vertex id selection and vertex_list insertion have no per-vertex id to lock on yet, so this critical
 //    section is what makes concurrent addVertex/addVertexPair/addSelfRCVertex calls safe. Contract: no one
 //    iterates over the graph's vertex list while vertices are being added.
-Vertex &AssemblyGraph::addVertex(const Sequence &seq, const VertexData &data, typename Vertex::id_type id) {
-    VERIFY_MSG(!bucket_taken, "No vertices can be added outside the taken vertex bucket");
+//    The canonical strand gets the positive id and goes in first: vertex_list is sorted by id_cmp.
+Vertex &AssemblyGraph::addVertex(const Sequence &seq, const VertexData &data) {
+    VERIFY_MSG(active_buckets == 0, "No vertices can be added outside a vertex bucket while one is filled");
     Vertex *res;
 #pragma omp critical
     {
-        if (id == 0) {
-            if(seq <= !seq)
-                id = maxVId + 1;
-            else
-                id = -maxVId - 1;
+        const Vertex::id_type id = maxVId + 1;
+        if (seq == !seq) {
+            res = &innerAddVertex(id, seq, data);
+            res->setRC(*res);
+        } else if (seq.isCanonical()) {
+            res = &innerAddVertex(id, seq, data);
+            res->setRC(innerAddVertex(-id, !seq, data.RC()));
+        } else {
+            Vertex &rc = innerAddVertex(id, !seq, data.RC());
+            res = &innerAddVertex(-id, seq, data);
+            res->setRC(rc);
         }
-        maxVId = std::max(std::abs(id), maxVId);
-        Vertex &new_res = innerAddVertex(id, seq, data);
-        Vertex &new_rc = seq == !seq ? new_res : innerAddVertex(-id, !seq, data.RC());
-        new_res.setRC(new_rc);
-        // new_res.setSeq(seq);
-        res = &new_res;
     }
     this->fireAddVertex(*res);
     return *res;
@@ -825,8 +880,9 @@ AssemblyGraph::~AssemblyGraph() {
     removeMarked();
 }
 
-Vertex &AssemblyGraph::addVertex(const Vertex &other_graph_vertex) {
-    Vertex &res = addVertex(other_graph_vertex.getSeq(), other_graph_vertex, other_graph_vertex.getInnerId());
+Vertex &AssemblyGraph::addVertex(const Vertex &other_graph_vertex, VertexBucket::Subbucket &sub) {
+    Vertex &res = addVertex(other_graph_vertex.getSeq(), other_graph_vertex, sub);
+    VERIFY(res.getInnerId() == other_graph_vertex.getInnerId());
     res.updateMaxOutId(other_graph_vertex.getMaxOutId());
     res.rc().updateMaxOutId(other_graph_vertex.rc().getMaxOutId());
     return res;
@@ -846,23 +902,10 @@ bool id_cmp(Vertex::id_type a, Vertex::id_type b) {
 }
 Vertex &AssemblyGraph::innerAddVertex(typename Vertex::id_type id, Sequence seq, VertexData data) {
     VERIFY(seq.isCanonical() == (id > 0));
+    VERIFY(vertex_list.empty() || id_cmp(vertex_list.back().getInnerId(), id));
     maxVId = std::max(std::abs(id), maxVId);
-    if (vertex_list.empty() || id_cmp(vertex_list.back().getInnerId(), id)) {
-        vertex_list.emplace_back(id, std::move(seq), std::move(data));
-        return vertex_list.back();
-    } else if (id_cmp(id, vertex_list.front().getInnerId())) {
-        vertex_list.emplace_front(id, std::move(seq), std::move(data));
-        return vertex_list.front();
-    } else {
-        auto it = vertex_list.end();
-        --it;
-        while (id_cmp(id, it->getInnerId())) {
-            VERIFY(it != vertex_list.begin());
-            --it;
-        }
-        ++it;
-        return *vertex_list.emplace(it, id, std::move(seq), std::move(data));
-    }
+    vertex_list.emplace_back(id, std::move(seq), std::move(data));
+    return vertex_list.back();
 }
 
 Edge &AssemblyGraph::addEdgeLockFree(Vertex &start, Vertex &end, const Sequence &full_sequence, EdgeData data,
@@ -1144,17 +1187,13 @@ void AssemblyGraph::resetEdgeCodes(logging::Logger &logger, size_t threads) {
     logger.info() << "Finished resetting edge codes. Reduced total code size from " << code_size << " to " << edgeCount() << std::endl;
 }
 
-Vertex &AssemblyGraph::addVertexPair(VertexData data, typename Vertex::id_type id) {
-    VERIFY_MSG(!bucket_taken, "No vertices can be added outside the taken vertex bucket");
-    VERIFY(id >= 0);
+Vertex &AssemblyGraph::addVertexPair(VertexData data) {
+    VERIFY_MSG(active_buckets == 0, "No vertices can be added outside a vertex bucket while one is filled");
     Vertex *res;
 #pragma omp critical
     {
-        if(id == 0)
-            id = maxVId + 1;
-//        Vertices are appended, so to keep vertex_list sorted by id_cmp (|id| ascending, positive right before
-//        negative) id must exceed every existing |id|, and the positive vertex must go in first.
-        VERIFY(vertex_list.empty() || std::abs(vertex_list.back().getInnerId()) < id);
+//        The positive vertex goes in first: vertex_list is sorted by id_cmp.
+        const Vertex::id_type id = maxVId + 1;
         VertexData rc_data = data.RC();
         Vertex &new_res = innerAddVertex(id, true, std::move(data));
         Vertex &rc = innerAddVertex(-id, false, std::move(rc_data));

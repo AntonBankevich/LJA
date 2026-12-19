@@ -11,7 +11,7 @@ void dbg::HashListener::fireAddVertex(ag::Vertex &v) {
 bool dbg::HashListener::checkConsistency(std::ostream &os) {
     SparseDBG &dbg = getFire<SparseDBG>();
     bool ok = true;
-    std::unordered_set<hashing::htype> seen;
+    std::unordered_set<hashing::htype, hashing::alt_hasher<hashing::htype>> seen;
     for(ag::Vertex &v : dbg.vertices()) {
         if(v.getHash() != v.rc().getHash()) {
             os << "HashListener: vertex " << v.getId() << " and its rc have different hashes" << std::endl;

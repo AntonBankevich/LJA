@@ -1,5 +1,6 @@
-// DLLAlignmentStorage: contig paths must stay consistent (DLLAlignmentStorage::checkConsistency) through every
-// graph operation, on both DBG and supregraph.
+// DLLAlignmentStorage: contig paths must stay consistent (DLLAlignmentStorage::checkConsistency) through the
+// conversion of the DBG to a supregraph and every supregraph operation. Paths are aligned to the condensed DBG, as
+// PrepareDLLPathTracker does; DBG edits after the alignment are not supported.
 
 #include "gtest/gtest.h"
 #include "random_graph_utils.hpp"
@@ -11,13 +12,13 @@ using namespace ag_test;
 
 namespace {
 //    The genome's own path, registered while the graph is still a hashed DBG (as PrepareDLLPathTracker does).
-    void AddGenome(ag::DLLAlignmentStorage &dll, RandomDBG &rdbg) {
+    void AddGenome(ag::DLLAlignmentStorage &dll, RandomDBG &rdbg, bool drawn = true) {
         dbg::KmerIndex index(rdbg.dbg);
         index.fillAnchors(QuietLogger(), 1, rdbg.dbg, 2);
         Contig genome(Sequence(rdbg.genome), "genome");
         std::vector<ag::AlignmentChain<Contig, ag::Edge>> al = index.carefulAlign(genome);
         ASSERT_FALSE(al.empty());
-        dll.addContig(genome, al);
+        dll.addContig(genome, al, drawn);
     }
 
 //    Short pieces of the genome at random positions as further contigs ("piece<i>"): their paths end anywhere, also
@@ -35,90 +36,56 @@ namespace {
                 dll.addContig(piece, al);
         }
     }
-}
 
-TEST(DLLPathStorage, SplitEdge) {
-    for (uint32_t seed = 1; seed <= 3; seed++) {
-        RandomDBG rdbg(RandomGenome(400, seed), 5);
-        ag::DLLAlignmentStorage dll(rdbg.dbg);
-        AddGenome(dll, rdbg);
+//    Condenses the DBG, aligns the genome (and pieces) and converts the DBG into a supregraph.
+    std::unique_ptr<spg::Supregraph> Convert(RandomDBG &rdbg, ag::DLLAlignmentStorage &dll, size_t pieces = 0,
+                                             uint32_t seed = 0) {
         ag::MergeAllToEdges(QuietLogger(), 1, rdbg.dbg);
-        ASSERT_TRUE(dll.checkConsistency(std::cerr)) << "seed=" << seed;
-        ag::Edge *longest = nullptr;
-        for (ag::Edge &e : rdbg.dbg.edges())
-            if (longest == nullptr || e.truncSize() > longest->truncSize())
-                longest = &e;
-        ASSERT_GE(longest->truncSize(), 4u);
-        rdbg.dbg.splitEdge(*longest, {ag::EdgePosition(*longest, longest->truncSize() / 2)});
-        EXPECT_TRUE(dll.checkConsistency(std::cerr)) << "seed=" << seed;
+        AddGenome(dll, rdbg);
+        if (pieces > 0)
+            AddPieces(dll, rdbg, pieces, seed);
+        rdbg.dbg.disableHashing();
+        return std::make_unique<spg::Supregraph>(spg::Supregraph::FromDBG(QuietLogger(), 1, std::move(rdbg.dbg)));
     }
-}
 
-// Two tips overlapping by 10 nucleotides with one mismatch are closed into one edge; the contigs spelling the tips
-// keep only the parts the merge did not modify.
-TEST(DLLPathStorage, MergeTipsToEdge) {
-    const size_t k = 7;
-    std::string genome = CollapsedGenome(80, 7);
-    std::string left = genome.substr(0, 45), right = genome.substr(35);
-    char &m = left[40];
-    for (char c : std::string("ACGT"))
-        if (c != genome[39] && c != genome[40] && c != genome[41] && c != genome[42]) { m = c; break; }
-    if (m == genome[40])
-        for (char c : std::string("ACGT"))
-            if (c != genome[39] && c != genome[40] && c != genome[41]) { m = c; break; }
-    SeqDBG g({left, right}, k);
-    ag::DLLAlignmentStorage dll(g.dbg);
-    {
-        dbg::KmerIndex index(g.dbg);
-        index.fillAnchors(QuietLogger(), 1, g.dbg, 1);
-        for (const std::pair<std::string, std::string> &c : {std::make_pair(std::string("left"), left), std::make_pair(std::string("right"), right)}) {
-            Contig contig(Sequence(c.second), c.first);
-            std::vector<ag::AlignmentChain<Contig, ag::Edge>> al = index.carefulAlign(contig);
-            dll.addContig(contig, al);
-        }
-    }
-    ag::MergeAllToEdges(QuietLogger(), 1, g.dbg);
-    ASSERT_TRUE(dll.checkConsistency(std::cerr));
-    ag::Vertex *left_tip = nullptr, *right_tip = nullptr;
-    for (ag::Vertex &v : g.dbg.vertices()) {
-        if (v.getSeq().str() == left.substr(left.size() - k)) left_tip = &v;
-        if (v.getSeq().str() == right.substr(0, k)) right_tip = &v;
-    }
-    ASSERT_NE(left_tip, nullptr);
-    ASSERT_NE(right_tip, nullptr);
-    g.dbg.mergeTipsToEdge(left_tip->incFront(), right_tip->front(), AlignmentForm::Equal(10));
-    g.dbg.removeMarked();
-    EXPECT_TRUE(dll.checkConsistency(std::cerr));
-    EXPECT_FALSE(dll.getPath("left").empty());
-    EXPECT_FALSE(dll.getPath("right").empty());
-}
-
-namespace {
-//    Gaps (consecutive fragments that are not linked) and the number of contig positions the path covers.
-    std::pair<size_t, size_t> PathShape(ag::DLLAlignmentPath &path) {
+//    Breaks between consecutive nodes (not connected) and the number of contig positions the path covers.
+    std::pair<size_t, size_t> PathShape(ag::TrackedPath &path) {
         size_t gaps = 0, covered = 0, reach = 0;
-        const ag::AlignmentFragment *prev = nullptr;
-        for (const ag::AlignmentFragment &f : path) {
-            if (prev != nullptr && !prev->isLinked(f))
+        std::vector<ag::PathElement *> nodes = path.nodes();
+        for (size_t i = 0; i < nodes.size(); i++) {
+            const ag::AlignmentFragment &f = nodes[i]->fragment;
+            if (i > 0 && !(nodes[i]->connectedToPrev() && &nodes[i]->prevNode() == nodes[i - 1]))
                 gaps++;
             size_t from = std::max<size_t>(reach, f.seg.left);
             if (f.seg.right > from)
                 covered += f.seg.right - from;
             reach = std::max<size_t>(reach, f.seg.right);
-            prev = &f;
         }
         return {gaps, covered};
     }
 
+    size_t Gaps(ag::TrackedPath &path) {
+        return PathShape(path).first;
+    }
+
 //    Resolves every 2-in/2-out k-mer junction the genome passes by exactly the pairs the genome uses there.
-    size_t ResolveByGenome(ag::AssemblyGraph &graph, ag::DLLAlignmentPath &path, size_t k) {
+    size_t ResolveByGenome(ag::AssemblyGraph &graph, ag::TrackedPath &path, size_t k) {
         std::vector<std::pair<ag::EdgeId, ag::EdgeId>> used;
-        const ag::AlignmentFragment *prev = nullptr;
-        for (const ag::AlignmentFragment &f : path) {
-            if (prev != nullptr && prev->isLinked(f) && prev->edge->getFinish().size() == k &&
-                    prev->edge->getFinish().inDeg() == 2 && prev->edge->getFinish().outDeg() == 2)
-                used.emplace_back(prev->edge, f.edge);
-            prev = &f;
+        std::vector<ag::PathElement *> nodes = path.nodes();
+        for (size_t i = 1; i + 1 < nodes.size(); i++) {
+            ag::Vertex &core = *nodes[i]->fragment.vertex;
+            if (!nodes[i]->connectedToPrev() || !nodes[i]->connectedToNext() || core.size() != k ||
+                    core.inDeg() != 2 || core.outDeg() != 2)
+                continue;
+            ag::Edge *in = nullptr, *out = nullptr;
+            for (ag::Edge &e : core.incoming())
+                if (e.getStart() == *nodes[i - 1]->fragment.vertex)
+                    in = &e;
+            for (ag::Edge &e : core)
+                if (e.getFinish() == *nodes[i + 1]->fragment.vertex)
+                    out = &e;
+            if (in != nullptr && out != nullptr)
+                used.emplace_back(in->getId(), out->getId());
         }
 //        Resolving a core resolves its rc too, so the pairs used at core.rc() go into core's plan as their rc.
         std::unordered_map<ag::VertexId, std::vector<std::pair<ag::EdgeId, ag::EdgeId>>> by_core;
@@ -133,8 +100,10 @@ namespace {
         for (auto &c : by_core)
             if (!c.first->marked()) {
                 ag::VertexResolutionPlan plan(*c.first);
+                std::set<std::pair<ag::EdgeId, ag::EdgeId>> added;
                 for (const auto &p : c.second)
-                    plan.add(*p.first, *p.second);
+                    if (added.insert(p).second)
+                        plan.add(*p.first, *p.second);
                 graph.resolveVertex(*c.first, plan);
                 resolved++;
             }
@@ -143,27 +112,28 @@ namespace {
     }
 }
 
-// Resolving by the genome's own pairs, merging and flipping must not lose any part of the genome's path.
+// Resolving by the genome's own pairs, merging and flipping must not lose any part of the genome's path, and the
+// path stays connected throughout.
 TEST(DLLPathStorage, SupregraphPipelineLossless) {
     size_t resolved = 0;
     for (uint32_t seed = 1; seed <= 5; seed++) {
         RandomDBG rdbg(RandomGenome(300, seed), 5);
-        std::unique_ptr<spg::Supregraph> spg_holder;
+        std::unique_ptr<spg::Supregraph> spg_holder;  // must outlive the storage attached to it
         ag::DLLAlignmentStorage dll(rdbg.dbg);
-        AddGenome(dll, rdbg);
-        ag::MergeAllToEdges(QuietLogger(), 1, rdbg.dbg);
-        rdbg.dbg.disableHashing();
-        spg_holder.reset(new spg::Supregraph(spg::Supregraph::FromDBG(QuietLogger(), 1, std::move(rdbg.dbg))));
+        spg_holder = Convert(rdbg, dll);
         spg::Supregraph &spg = *spg_holder;
+        std::stringstream ss;
+        ASSERT_TRUE(dll.checkConsistency(ss)) << "seed=" << seed << " after conversion\n" << ss.str();
         std::pair<size_t, size_t> before = PathShape(dll.getPath("genome"));
+        EXPECT_EQ(before.first, 0u) << "seed=" << seed;
         resolved += ResolveByGenome(spg, dll.getPath("genome"), 5);
-        ASSERT_TRUE(dll.checkConsistency(std::cerr)) << "seed=" << seed << " after resolution";
+        ASSERT_TRUE(dll.checkConsistency(ss)) << "seed=" << seed << " after resolution\n" << ss.str();
         EXPECT_EQ(PathShape(dll.getPath("genome")), before) << "seed=" << seed << " after resolution";
         spg::MergeAllSPG(QuietLogger(), 1, spg);
-        ASSERT_TRUE(dll.checkConsistency(std::cerr)) << "seed=" << seed << " after MergeAllSPG";
+        ASSERT_TRUE(dll.checkConsistency(ss)) << "seed=" << seed << " after MergeAllSPG\n" << ss.str();
         EXPECT_EQ(PathShape(dll.getPath("genome")), before) << "seed=" << seed << " after MergeAllSPG";
         FlipAll(spg);
-        ASSERT_TRUE(dll.checkConsistency(std::cerr)) << "seed=" << seed << " after flips";
+        ASSERT_TRUE(dll.checkConsistency(ss)) << "seed=" << seed << " after flips\n" << ss.str();
         EXPECT_EQ(PathShape(dll.getPath("genome")), before) << "seed=" << seed << " after flips";
     }
     EXPECT_GT(resolved, 0u);
@@ -173,22 +143,34 @@ TEST(DLLPathStorage, SupregraphPipelineLossless) {
 TEST(DLLPathStorage, SupregraphPipeline) {
     for (uint32_t seed = 1; seed <= 5; seed++) {
         RandomDBG rdbg(RandomGenome(300, seed), 5);
-//        The supregraph must outlive the storage attached to it.
-        std::unique_ptr<spg::Supregraph> spg_holder;
+        std::unique_ptr<spg::Supregraph> spg_holder;  // must outlive the storage attached to it
         ag::DLLAlignmentStorage dll(rdbg.dbg);
-        AddGenome(dll, rdbg);
-        ag::MergeAllToEdges(QuietLogger(), 1, rdbg.dbg);
-        ASSERT_TRUE(dll.checkConsistency(std::cerr)) << "seed=" << seed << " after MergeAllToEdges";
-        rdbg.dbg.disableHashing();
-        spg_holder.reset(new spg::Supregraph(spg::Supregraph::FromDBG(QuietLogger(), 1, std::move(rdbg.dbg))));
+        spg_holder = Convert(rdbg, dll, 20, seed);
         spg::Supregraph &spg = *spg_holder;
-        ASSERT_TRUE(dll.checkConsistency(std::cerr)) << "seed=" << seed << " after conversion";
+        std::stringstream ss;
+        ASSERT_TRUE(dll.checkConsistency(ss)) << "seed=" << seed << " after conversion\n" << ss.str();
         ResolveMatching(spg, 5);
-        ASSERT_TRUE(dll.checkConsistency(std::cerr)) << "seed=" << seed << " after resolution";
+        ASSERT_TRUE(dll.checkConsistency(ss)) << "seed=" << seed << " after resolution\n" << ss.str();
         spg::MergeAllSPG(QuietLogger(), 1, spg);
-        ASSERT_TRUE(dll.checkConsistency(std::cerr)) << "seed=" << seed << " after MergeAllSPG";
+        ASSERT_TRUE(dll.checkConsistency(ss)) << "seed=" << seed << " after MergeAllSPG\n" << ss.str();
         FlipAll(spg);
-        ASSERT_TRUE(dll.checkConsistency(std::cerr)) << "seed=" << seed << " after flips";
+        ASSERT_TRUE(dll.checkConsistency(ss)) << "seed=" << seed << " after flips\n" << ss.str();
+    }
+}
+
+// MergeAllSPG with several threads: paths are changed lock-free from different threads.
+TEST(DLLPathStorage, ParallelMerge) {
+    for (uint32_t seed = 1; seed <= 5; seed++) {
+        RandomDBG rdbg(RandomGenome(2000, seed), 7);
+        std::unique_ptr<spg::Supregraph> spg_holder;  // must outlive the storage attached to it
+        ag::DLLAlignmentStorage dll(rdbg.dbg);
+        spg_holder = Convert(rdbg, dll, 50, seed);
+        spg::Supregraph &spg = *spg_holder;
+        std::pair<size_t, size_t> before = PathShape(dll.getPath("genome"));
+        spg::MergeAllSPG(QuietLogger(), 8, spg);
+        std::stringstream ss;
+        ASSERT_TRUE(dll.checkConsistency(ss)) << "seed=" << seed << "\n" << ss.str();
+        EXPECT_EQ(PathShape(dll.getPath("genome")), before) << "seed=" << seed;
     }
 }
 
@@ -199,10 +181,8 @@ TEST(DLLPathStorage, ParallelSimpleRemoveUncovered) {
     size_t removed = 0;
     for (uint32_t seed = 1; seed <= 3; seed++) {
         RandomDBG rdbg(RandomGenome(600, seed), 5);
-        std::unique_ptr<spg::Supregraph> spg_holder;
+        std::unique_ptr<spg::Supregraph> spg_holder;  // must outlive the storages attached to it
         ag::DLLAlignmentStorage dll(rdbg.dbg);
-        AddGenome(dll, rdbg);
-        RandomDBG half(rdbg.genome.substr(0, 300), 5);
         std::vector<ag::AlignedRead> reads;
         {
             dbg::KmerIndex index(rdbg.dbg);
@@ -213,9 +193,7 @@ TEST(DLLPathStorage, ParallelSimpleRemoveUncovered) {
             }
         }
         ag::AlignedReadStorage storage(rdbg.dbg, std::move(reads));
-        ag::MergeAllToEdges(QuietLogger(), 1, rdbg.dbg);
-        rdbg.dbg.disableHashing();
-        spg_holder.reset(new spg::Supregraph(spg::Supregraph::FromDBG(QuietLogger(), 1, std::move(rdbg.dbg))));
+        spg_holder = Convert(rdbg, dll);
         spg::Supregraph &spg = *spg_holder;
         spg::CoverageTracker cov(spg, storage, QuietLogger(), 1);
         size_t before = spg.size();
@@ -225,6 +203,7 @@ TEST(DLLPathStorage, ParallelSimpleRemoveUncovered) {
         std::stringstream ss;
         EXPECT_TRUE(spg.checkConsistency(ss)) << "seed=" << seed << "\n" << ss.str();
         EXPECT_TRUE(storage.checkConsistency(ss)) << "seed=" << seed << "\n" << ss.str();
+        EXPECT_TRUE(dll.checkConsistency(ss)) << "seed=" << seed << "\n" << ss.str();
     }
     EXPECT_GT(removed, 0u);
 }
@@ -289,12 +268,9 @@ TEST(DLLPathStorage, TraversalsAreTrueMultiplicity) {
     for (uint32_t seed = 1; seed <= 5; seed++) {
         RandomDBG rdbg(RandomGenome(300, seed), 5);
         const std::string genome = rdbg.genome;
-        std::unique_ptr<spg::Supregraph> spg_holder;
+        std::unique_ptr<spg::Supregraph> spg_holder;  // must outlive the storage attached to it
         ag::DLLAlignmentStorage dll(rdbg.dbg);
-        AddGenome(dll, rdbg);
-        ag::MergeAllToEdges(QuietLogger(), 1, rdbg.dbg);
-        rdbg.dbg.disableHashing();
-        spg_holder.reset(new spg::Supregraph(spg::Supregraph::FromDBG(QuietLogger(), 1, std::move(rdbg.dbg))));
+        spg_holder = Convert(rdbg, dll);
         spg::Supregraph &spg = *spg_holder;
         CheckTraversals(spg, dll, genome, "seed=" + std::to_string(seed) + " after conversion");
         ResolveByGenome(spg, dll.getPath("genome"), 5);
@@ -304,42 +280,22 @@ TEST(DLLPathStorage, TraversalsAreTrueMultiplicity) {
     }
 }
 
-namespace {
-//    Consecutive edge fragments of the path through a common vertex that are not linked (the contig runs on through
-//    the vertex, so they should be).
-    size_t UnlinkedThroughVertex(ag::DLLAlignmentPath &path) {
-        size_t res = 0;
-        const ag::AlignmentFragment *prev = nullptr;
-        for (const ag::AlignmentFragment &f : path) {
-            if (prev != nullptr && prev->isEdgeSegment() && f.isEdgeSegment() &&
-                    prev->edge->getFinish() == f.edge->getStart() && !prev->isLinked(f))
-                res++;
-            prev = &f;
-        }
-        return res;
-    }
-}
-
 // extendVertex adds bases that were in no old vertex. The genome path must take them exactly where it ran through
 // them: after extending the starts of all edges into every core (ExtendAdjacent, as resolveVertex does first), the
-// path stays consistent, linked through every vertex, and still traverses every vertex once per occurrence.
-TEST(DLLPathStorage, ExtendAdjacentKeepsPathLinked) {
+// path stays consistent, connected throughout, and still traverses every vertex once per occurrence.
+TEST(DLLPathStorage, ExtendAdjacentKeepsPathConnected) {
     size_t extended = 0;
     for (uint32_t seed = 1; seed <= 10; seed++) {
         RandomDBG rdbg(RandomGenome(400, seed), 5);
         const std::string genome = rdbg.genome;
-        std::unique_ptr<spg::Supregraph> spg_holder;
+        std::unique_ptr<spg::Supregraph> spg_holder;  // must outlive the storage attached to it
         ag::DLLAlignmentStorage dll(rdbg.dbg);
-        AddGenome(dll, rdbg);
-        AddPieces(dll, rdbg, 30, seed);
-        ag::MergeAllToEdges(QuietLogger(), 1, rdbg.dbg);
-        rdbg.dbg.disableHashing();
-        spg_holder.reset(new spg::Supregraph(spg::Supregraph::FromDBG(QuietLogger(), 1, std::move(rdbg.dbg))));
+        spg_holder = Convert(rdbg, dll, 30, seed);
         spg::Supregraph &spg = *spg_holder;
         ResolveByGenome(spg, dll.getPath("genome"), 5);
         spg::MergeAllSPG(QuietLogger(), 1, spg);
         const std::string stage = "seed=" + std::to_string(seed);
-        ASSERT_EQ(UnlinkedThroughVertex(dll.getPath("genome")), 0u) << stage << " before extension";
+        ASSERT_EQ(Gaps(dll.getPath("genome")), 0u) << stage << " before extension";
         std::vector<ag::VertexId> cores;
         for (ag::Vertex &v : spg.vertices())
             if (v.isCanonical() && v != v.rc() && v.isCore() && v.inDeg() > 1 && v.outDeg() > 1)
@@ -359,9 +315,32 @@ TEST(DLLPathStorage, ExtendAdjacentKeepsPathLinked) {
         spg.removeMarked();
         std::stringstream ss;
         ASSERT_TRUE(dll.checkConsistency(ss)) << stage << " after extension\n" << ss.str();
-        EXPECT_EQ(UnlinkedThroughVertex(dll.getPath("genome")), 0u) << stage << " after extension";
-        EXPECT_EQ(UnlinkedThroughVertex(dll.getPath("-genome")), 0u) << stage << " after extension, rc";
+        EXPECT_EQ(Gaps(dll.getPath("genome")), 0u) << stage << " after extension";
+        EXPECT_EQ(Gaps(dll.getPath("-genome")), 0u) << stage << " after extension, rc";
         CheckTraversals(spg, dll, genome, stage + " after extension");
     }
     EXPECT_GT(extended, 0u);
+}
+
+// Save and load: the reloaded storage, attached to the same graph state, has the same paths.
+TEST(DLLPathStorage, SaveLoad) {
+    RandomDBG rdbg(RandomGenome(400, 3), 5);
+    std::unique_ptr<spg::Supregraph> spg_holder;  // must outlive the storages attached to it
+    ag::DLLAlignmentStorage dll(rdbg.dbg);
+    spg_holder = Convert(rdbg, dll, 20, 3);
+    spg::Supregraph &spg = *spg_holder;
+    ResolveMatching(spg, 5);
+    spg::MergeAllSPG(QuietLogger(), 1, spg);
+    std::experimental::filesystem::path file = std::experimental::filesystem::temp_directory_path() /
+                                               "dll_path_storage_save_load.txt";
+    dll.save(file);
+    ag::DLLAlignmentStorage loaded(spg);
+    loaded.load(file);
+    std::stringstream ss;
+    ASSERT_TRUE(loaded.checkConsistency(ss)) << ss.str();
+    std::stringstream a, b;
+    dll.print(a);
+    loaded.print(b);
+    EXPECT_EQ(a.str(), b.str());
+    std::experimental::filesystem::remove(file);
 }

@@ -4,6 +4,7 @@
 #include "fold.hpp"
 
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace dot_viewer {
@@ -62,7 +63,28 @@ namespace dot_viewer {
     /// included) are joined into one stretch that keeps its pieces.
     class ReferenceTrack {
     public:
+        /// A vertex of the picture source: its index (what marks refer to), dot name, length (negative if unknown),
+        /// the index of its reverse complement (-1 if none) and its tooltip.
+        struct Node {
+            size_t index;
+            std::string name;
+            double length;
+            long long twin;
+            std::string tooltip;
+        };
+        /// An edge between two Nodes (by index) with the sequence it adds beyond its start (negative if unknown) and
+        /// its label tooltip.
+        struct Edge {
+            size_t from;
+            size_t to;
+            double trunc;
+            std::string tooltip;
+        };
+
         ReferenceTrack(const DotGraph &graph, const FoldParams &params);
+        /// From vertices and edges given directly (e.g. a state of an operation log); only those with alignment
+        /// fragments in their tooltips matter, plus the twins and edge ends they refer to.
+        ReferenceTrack(const std::vector<Node> &nodes, const std::vector<Edge> &edges);
 
         const std::vector<ReferenceContig> &contigs() const {return contigs_;}
         const std::vector<ReferenceMark> &marks() const {return marks_;}
@@ -86,11 +108,19 @@ namespace dot_viewer {
         std::string json() const;
 
     private:
-        const DotGraph &graph;
+        struct NodeInfo {
+            std::string name;
+            double length;
+            long long twin;
+        };
+
         std::vector<ReferenceContig> contigs_;
         std::vector<ReferenceMark> marks_;
         std::vector<ReferenceAnnotation> annotations_;
-        std::vector<double> node_length;
-        std::vector<long long> twin;
+        std::unordered_map<size_t, NodeInfo> info;
+
+        void build(const std::vector<Node> &nodes, const std::vector<Edge> &edges);
+        double nodeLength(size_t node) const;
+        long long twinOf(size_t node) const;
     };
 }

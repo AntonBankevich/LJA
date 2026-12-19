@@ -8,6 +8,7 @@
 #include "data_structures/coverage_samples.hpp"
 #include "sequences/contigs.hpp"
 #include <list>
+#include <memory>
 #include <vector>
 #include <functional>
 #include <algorithm>
@@ -191,6 +192,8 @@ namespace ag {
         bool isSet() const {return first2 >= 0;}
     };
 
+    struct MultiplicityRecord;
+
     struct VertexData {
         static const hashing::htype default_hash;
     protected:
@@ -204,6 +207,8 @@ namespace ag {
         mutable VertexReliability reliability = VertexReliability::unknown;
         CoverageSamples coverage_info;
         InfluenceSpan influence;
+//        The last multiplicity estimate (see MultiplicityTracker), null if none.
+        std::shared_ptr<const MultiplicityRecord> multiplicity;
         double getSPGCoverage() const {return double(coverage_info.support) / coverage_info.weight;}
 //        Same ratio computed from the unscaled (no read-length correction) vote counts -- see
 //        CoverageSamples::raw_support/Sample::raw_support.

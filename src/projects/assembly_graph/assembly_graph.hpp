@@ -8,6 +8,7 @@
 #include "edge_code_listener.hpp"
 #include "sample_segment_tracker.hpp"
 #include "influence_tracker.hpp"
+#include "multiplicity_tracker.hpp"
 #include "common/output_utils.hpp"
 #include "sequences/contigs.hpp"
 
@@ -15,43 +16,83 @@
 namespace ag {
     class AssemblyGraph;
 
-//    A segment of vertex ids taken from a graph (AssemblyGraph::takeVertexBucket) for creating vertices in parallel,
-//    split into subbuckets of a fixed number of ids. A vertex added through a subbucket gets the subbucket's next id
-//    and is kept in the subbucket's own list instead of the graph's, so no lock is needed as long as each subbucket is
-//    used by one thread at a time. release() joins the lists and appends them to the graph: ids grow with the
-//    subbucket's index and within a subbucket, and exceed every id of the graph, so the graph stays sorted by id
-//    whatever order the subbuckets were filled in. While a bucket is taken, the graph accepts no other new vertices
-//    and removes no marked ones. A bucket must be released before it is destroyed.
+//    Vertices created in parallel outside the graph's vertex list. A bucket is constructed with the number of new ids
+//    it needs and filled by a graph (AssemblyGraph::fillBucket), which reserves that many ids above all of its own. A
+//    vertex added through a Subbucket gets the subbucket's next id and goes to the subbucket's list instead of the
+//    graph's, so no lock is needed as long as each list is used by one thread at a time. release() collects the lists
+//    into one, sorted by id_cmp, and merges it into the graph. While at least one bucket is filled and not released,
+//    the graph accepts no new vertices outside buckets and removes no marked ones. A filled bucket must be released
+//    before it is destroyed.
     class VertexBucket {
     public:
+//        The ids [next, end) and the list receiving the vertices added through them.
         class Subbucket {
-        public:
-            size_t size() const {return vertices.size();}
         private:
-            Vertex::id_type next = 0;
-            Vertex::id_type end = 0;
-            std::list<Vertex> vertices;
+            Subbucket(Vertex::id_type next, Vertex::id_type end, std::list<Vertex> &vertices);
+            Vertex::id_type next;
+            Vertex::id_type end;
+            std::list<Vertex> *vertices;
             friend class AssemblyGraph;
-            friend class VertexBucket;
+            friend class IdVertexBucket;
+            friend class LoadingVertexBucket;
         };
 
-        VertexBucket(VertexBucket &&other) noexcept;
+        explicit VertexBucket(size_t id_count);
         VertexBucket(const VertexBucket &) = delete;
         VertexBucket &operator=(const VertexBucket &) = delete;
-        VertexBucket &operator=(VertexBucket &&) = delete;
-        ~VertexBucket();
+        virtual ~VertexBucket();
 
-        Subbucket &operator[](size_t i) {return subbuckets[i];}
-//        The number of subbuckets; 0 once released.
-        size_t size() const {return subbuckets.size();}
-//        Joins the subbuckets' lists in parallel and appends them to the graph. Afterwards the bucket is empty.
+//        Collects the vertices and merges them into the graph. Afterwards the bucket is empty and no longer filled.
         void release(size_t threads);
 
+    protected:
+//        Called by AssemblyGraph::fillBucket with the first of the id_count ids reserved for the bucket.
+        virtual void assign(Vertex::id_type first_id) = 0;
+//        All vertices added through the bucket in one list sorted by id_cmp; the bucket's lists are empty afterwards.
+        virtual std::list<Vertex> collect(size_t threads) = 0;
+
     private:
-        VertexBucket(AssemblyGraph &graph, Vertex::id_type first_id, size_t subbuckets, size_t subbucket_size);
-        AssemblyGraph *graph;
-        std::vector<Subbucket> subbuckets;
+        size_t id_count;
+        AssemblyGraph *graph = nullptr;
         friend class AssemblyGraph;
+    };
+
+//    The bucket for graph operations: subbuckets of subbucket_size consecutive ids each, one list per subbucket. Ids
+//    grow with the subbucket's index and within a subbucket, so the joined lists are sorted whatever order the
+//    subbuckets were filled in.
+    class IdVertexBucket : public VertexBucket {
+    public:
+        IdVertexBucket(size_t subbuckets, size_t subbucket_size);
+        Subbucket &operator[](size_t i) {return subbuckets[i];}
+//        The number of subbuckets; 0 before the bucket is filled and after it is released.
+        size_t size() const {return subbuckets.size();}
+
+    protected:
+        void assign(Vertex::id_type first_id) override;
+//        Joins the subbuckets' lists by a tree of splices, in parallel.
+        std::list<Vertex> collect(size_t threads) override;
+
+    private:
+        size_t subbucket_count;
+        size_t subbucket_size;
+        std::vector<std::list<Vertex>> lists;
+        std::vector<Subbucket> subbuckets;
+    };
+
+//    The bucket for loading saved graphs: reserves no ids, gives a one-id subbucket for any saved id and keeps one list
+//    per thread; collect sorts all vertices. Saved ids must not collide with each other or with the graph's.
+    class LoadingVertexBucket : public VertexBucket {
+    public:
+        explicit LoadingVertexBucket(size_t threads);
+//        A subbucket for the vertex with saved id |id| (and its rc), filling the calling thread's list.
+        Subbucket single(Vertex::id_type id);
+
+    protected:
+        void assign(Vertex::id_type first_id) override {}
+        std::list<Vertex> collect(size_t threads) override;
+
+    private:
+        std::vector<std::list<Vertex>> lists;
     };
 
 //    TODO: assume VertexData and EdgeData have default constructors. Remove them from addVertex, addEdge.
@@ -71,8 +112,8 @@ namespace ag {
 //    TODO: replace with perfect hash map? It is parallel, maybe faster and compact.
         vertex_storage_type vertex_list;
         int maxVId = 0;
-//        Whether a VertexBucket is taken and not yet released.
-        bool bucket_taken = false;
+//        The number of VertexBuckets filled and not yet released.
+        size_t active_buckets = 0;
 //        k of the DBG the graph was built from (0 if it was not built from a DBG). It is also the minimal size of a
 //        sample segment and the size of the sample segments when they are bundled together in a chunk.
         size_t k = 0;
@@ -81,6 +122,7 @@ namespace ag {
         EdgeCodeListener edgeCodeListener;
         SampleSegmentTracker sampleSegmentTracker;
         InfluenceTracker influenceTracker;
+        MultiplicityTracker multiplicityTracker;
 
         Vertex &innerAddVertex(typename Vertex::id_type id, bool canonical, VertexData data);
 
@@ -98,18 +140,20 @@ namespace ag {
 
 //        A new vertex spelling seq: through the subbucket if one is given, otherwise through addVertex.
         Vertex &createVertex(const Sequence &seq, VertexBucket::Subbucket *sub);
-//        The end of VertexBucket::release: appends its joined list to vertex_list.
-        void acceptBucket(std::list<Vertex> &vertices);
+//        The end of VertexBucket::release: merges its sorted list into vertex_list.
+        void acceptBucket(std::list<Vertex> vertices);
         friend class VertexBucket;
 
     protected:
         void setHash(ag::Vertex &v, hashing::htype hash) { v.hash = hash; }
     public:
 
-        explicit AssemblyGraph(size_t k = 0) : k(k), edgeCodeListener(*this), sampleSegmentTracker(*this), influenceTracker(*this) {}
+        explicit AssemblyGraph(size_t k = 0) : k(k), edgeCodeListener(*this), sampleSegmentTracker(*this), influenceTracker(*this),
+                multiplicityTracker(*this) {}
         size_t getK() const {return k;}
         SampleSegmentTracker &getSampleSegments() {return sampleSegmentTracker;}
         InfluenceTracker &getInfluence() {return influenceTracker;}
+        MultiplicityTracker &getMultiplicities() {return multiplicityTracker;}
         virtual ~AssemblyGraph();
         AssemblyGraph(AssemblyGraph &&other) = default;
         AssemblyGraph &operator=(AssemblyGraph &&other) = default;
@@ -132,14 +176,15 @@ namespace ag {
 //        Supregraph) extend it.
         virtual bool checkConsistency(std::ostream &os = std::cerr);
 
-//        Takes the ids for subbuckets * subbucket_size new vertices (see VertexBucket). At most one bucket is taken at a
-//        time. A bucket without subbuckets takes nothing and needs no release.
-        VertexBucket takeVertexBucket(size_t subbuckets, size_t subbucket_size);
+//        Reserves the bucket's ids above every id of the graph and hands them to it (see VertexBucket). Several buckets
+//        may be filled at a time.
+        void fillBucket(VertexBucket &bucket);
 
-//        Explicit ids are for loading saved graphs only; graph operations take a VertexBucket::Subbucket instead.
-        Vertex &addVertexPair(VertexData data, typename Vertex::id_type id = 0);
+//        New vertices get the next id of the graph. A vertex with a chosen id (loading, copying) is added through a
+//        LoadingVertexBucket instead.
+        Vertex &addVertexPair(VertexData data);
         Vertex &addSelfRCVertex(VertexData data);
-        Vertex &addVertex(const Sequence &seq, const VertexData &data, typename Vertex::id_type id = 0);
+        Vertex &addVertex(const Sequence &seq, const VertexData &data);
 //        Adds the vertex (and its rc) to the subbucket with the subbucket's next id. Lock-free for different subbuckets.
         Vertex &addVertex(const Sequence &seq, const VertexData &data, VertexBucket::Subbucket &sub);
         Edge &addEdgeLockFree(Vertex &start, Vertex &end, const Sequence &tseq, const Sequence &rctseq, EdgeData data, EdgeIdType eid = {}, EdgeIdType rcid = {});
@@ -198,8 +243,10 @@ namespace ag {
                                          VertexBucket::Subbucket *sub = nullptr);
 
 //-------------------Derived graph operations. These call core graph operations.-------------------------
-        Vertex &addVertex(const Sequence &seq, typename Vertex::id_type id = Vertex::id_type()) {return addVertex(seq, {}, id);}
-        Vertex &addVertex(const Vertex &other_graph_vertex);
+        Vertex &addVertex(const Sequence &seq) {return addVertex(seq, VertexData());}
+//        A copy of a vertex of another graph, with its data and id: sub must be the LoadingVertexBucket's subbucket for
+//        that id.
+        Vertex &addVertex(const Vertex &other_graph_vertex, VertexBucket::Subbucket &sub);
         Edge &addEdgeLockFree(Vertex &start, Vertex &end, const Sequence &full_sequence, EdgeData data, EdgeIdType eid = {}, EdgeIdType rcid = {});
         Edge &addEdge(Vertex &start, Vertex &end, const Sequence &full_seq, EdgeData data, EdgeIdType eid = {}, EdgeIdType rcid = {});
         Edge &addEdge(Vertex &start, Vertex &end, const Sequence &tseq, const Sequence &rctseq, EdgeData data, EdgeIdType eid = {}, EdgeIdType rcid = {});

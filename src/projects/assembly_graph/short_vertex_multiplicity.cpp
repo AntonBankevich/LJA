@@ -2,7 +2,9 @@
 #include "multiplicity_network.hpp"
 #include "common/verify.hpp"
 #include "common/strongly_connected.hpp"
+#include "common/string_utils.hpp"
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <deque>
 #include <fstream>
@@ -127,9 +129,46 @@ namespace {
         }
     };
 
+//    Components with at least this many short vertices are solved one at a time, with their cost loop parallel and
+//    their steps timed in the log.
+    const size_t LARGE_COMPONENT = 10000;
+
+//    How the change costs of a component were found: one-unit changes by route, and two-unit removals.
+    struct RouteCounts {
+        size_t hub = 0;
+        size_t block = 0;
+        size_t fallback = 0;
+        size_t two_unit = 0;
+
+        void add(MultiplicityNetwork::CostRoute route) {
+            (route == MultiplicityNetwork::CostRoute::hub ? hub :
+             route == MultiplicityNetwork::CostRoute::block ? block : fallback)++;
+        }
+
+        RouteCounts &operator+=(const RouteCounts &other) {
+            hub += other.hub;
+            block += other.block;
+            fallback += other.fallback;
+            two_unit += other.two_unit;
+            return *this;
+        }
+    };
+
+    std::ostream &operator<<(std::ostream &os, const RouteCounts &counts) {
+        return os << "one-unit changes by hubs " << counts.hub << ", in blocks " << counts.block << ", by fallback "
+                  << counts.fallback << "; two-unit removals " << counts.two_unit;
+    }
+
+//    The change costs of different vertices only read the solved network, so they are computed in parallel with
+//    threads threads. With a logger, the time of the flow solve and of the cost loop is reported.
     std::vector<std::pair<const Vertex *, ShortVertexEstimate>>
     SolveComponent(const std::vector<const Vertex *> &shorts, const LongVertexMultiplicities &longs,
-                   const SampleCost &sample_cost, const MultiplicityParams &params) {
+                   const SampleCost &sample_cost, const MultiplicityParams &params, size_t threads,
+                   logging::Logger *logger, RouteCounts &counts) {
+        const auto start_time = std::chrono::steady_clock::now();
+        auto seconds = [&]() {
+            return std::chrono::duration<double>(std::chrono::steady_clock::now() - start_time).count();
+        };
         std::unordered_map<const Vertex *, size_t> index;
         for (size_t i = 0; i < shorts.size(); i++)
             index[shorts[i]] = i;
@@ -193,27 +232,84 @@ namespace {
             else
                 network.addBoundedEnd(node, multiplicityOf(*v));
         }
+        std::vector<size_t> end_arc(shorts.size()), start_arc(shorts.size());
         for (size_t i = 0; i < shorts.size(); i++) {
             const Vertex &u = *shorts[i];
             double end = longs.endCost(double(u.size()));
             double brk = params.break_cost;
-            network.addEnd(out[i], u.outDeg() == 0 ? end : brk);
-            network.addStart(in[i], u.inDeg() == 0 ? end : brk);
+            end_arc[i] = network.addEnd(out[i], u.outDeg() == 0 ? end : brk);
+            start_arc[i] = network.addStart(in[i], u.inDeg() == 0 ? end : brk);
         }
+        if (logger != nullptr)
+            logger->info() << "Large short component: " << shorts.size() << " short vertices, "
+                           << port_out_list.size() + port_in_list.size() << " long vertex halves; network built in "
+                           << seconds() << " s" << std::endl;
         bool solved = network.solve();
         VERIFY_MSG(solved, "Short vertex flow problem has no solution");
-        std::vector<std::pair<const Vertex *, ShortVertexEstimate>> res;
+        const double solve_time = seconds();
+        if (logger != nullptr)
+            logger->info() << "Large short component: flow solved at " << solve_time << " s" << std::endl;
+        network.indexChangeCosts();
+        const double index_time = seconds();
+        if (logger != nullptr)
+            logger->info() << "Large short component: change costs indexed at " << index_time
+                           << " s, largest block of " << network.largestBlock() << " nodes" << std::endl;
+        typedef MultiplicityNetwork::CostRoute Route;
+        std::vector<std::pair<const Vertex *, ShortVertexEstimate>> res(shorts.size());
+        std::vector<std::pair<Route, Route>> routes(shorts.size(), {Route::hub, Route::hub});
+#pragma omp parallel for schedule(dynamic, 16) num_threads(threads)
         for (size_t i = 0; i < shorts.size(); i++) {
             ShortVertexEstimate est;
             est.multiplicity = network.multiplicity(arc[i]);
-            est.add_cost = network.changeCost(arc[i], 1, ShortVertexMultiplicities::COST_CAP);
-            est.remove_cost = est.multiplicity == 0 || est.multiplicity > 2 ? MultiplicityNetwork::INF :
-                              network.changeCost(arc[i], -int(est.multiplicity), ShortVertexMultiplicities::COST_CAP);
+            est.add_cost = network.unitChangeCost(arc[i], true, ShortVertexMultiplicities::COST_CAP, &routes[i].first);
+            if (est.multiplicity == 1)
+                est.remove_cost = network.unitChangeCost(arc[i], false, ShortVertexMultiplicities::COST_CAP,
+                                                         &routes[i].second);
+            else if (est.multiplicity == 2)
+                est.remove_cost = network.changeCost(arc[i], -2, ShortVertexMultiplicities::COST_CAP);
+            else
+                est.remove_cost = MultiplicityNetwork::INF;
             est.has_coverage = shorts[i]->hasCoverageInfo();
             est.component_size = shorts.size();
             est.area = shorts[i]->hasCoverageInfo() ? sample_cost.area(*shorts[i]) : 0;
             est.coverage_costs = std::move(costs[i]);
-            res.emplace_back(shorts[i], est);
+            if (shorts[i]->inDeg() > 0)
+                est.break_starts = network.flow(start_arc[i]);
+            if (shorts[i]->outDeg() > 0)
+                est.break_ends = network.flow(end_arc[i]);
+            res[i] = {shorts[i], std::move(est)};
+        }
+        counts = RouteCounts();
+        for (size_t i = 0; i < shorts.size(); i++) {
+            counts.add(routes[i].first);
+            if (res[i].second.multiplicity == 1)
+                counts.add(routes[i].second);
+            else if (res[i].second.multiplicity == 2)
+                counts.two_unit++;
+        }
+        if (logger != nullptr) {
+            logger->info() << "Large short component: change costs computed in " << seconds() - index_time
+                           << " s; " << counts << std::endl;
+//            Check a sample of the indexed one-unit costs against the search they replace.
+            const double check_start = seconds();
+            const size_t step = std::max<size_t>(1, shorts.size() / 2000);
+            size_t checked = 0, mismatches = 0;
+#pragma omp parallel for schedule(dynamic, 1) num_threads(threads) reduction(+: checked, mismatches)
+            for (size_t i = 0; i < shorts.size(); i += step) {
+                const ShortVertexEstimate &est = res[i].second;
+                const double add = network.changeCost(arc[i], 1, ShortVertexMultiplicities::COST_CAP);
+                checked++;
+                if (!(add == est.add_cost || std::abs(add - est.add_cost) < 1e-6))
+                    mismatches++;
+                if (est.multiplicity == 1) {
+                    const double remove = network.changeCost(arc[i], -1, ShortVertexMultiplicities::COST_CAP);
+                    checked++;
+                    if (!(remove == est.remove_cost || std::abs(remove - est.remove_cost) < 1e-6))
+                        mismatches++;
+                }
+            }
+            logger->info() << "Large short component: " << checked << " sampled one-unit costs checked against the "
+                           << "search in " << seconds() - check_start << " s, " << mismatches << " differ" << std::endl;
         }
         return res;
     }
@@ -304,16 +400,38 @@ ShortVertexMultiplicities ShortVertexMultiplicities::Estimate(logging::Logger &l
     }
     const SampleCost sample_cost(longs, params, graph.getK());
     std::vector<std::vector<std::pair<const Vertex *, ShortVertexEstimate>>> results(to_solve.size());
-#pragma omp parallel for schedule(dynamic, 1) num_threads(threads)
+    std::vector<size_t> small, large;
     for (size_t i = 0; i < to_solve.size(); i++)
-        results[i] = SolveComponent(components[to_solve[i]], longs, sample_cost, params);
+        (components[to_solve[i]].size() >= LARGE_COMPONENT ? large : small).push_back(i);
+    std::vector<size_t> large_sizes;
+    for (size_t i : large)
+        large_sizes.push_back(components[to_solve[i]].size());
+    std::sort(large_sizes.rbegin(), large_sizes.rend());
+    logger.info() << "Short vertex components: " << small.size() << " with fewer than " << LARGE_COMPONENT
+                  << " short vertices, " << large.size() << " large ones: " << join(", ", large_sizes.begin(), large_sizes.end())
+                  << std::endl;
+    std::vector<RouteCounts> route_counts(to_solve.size());
+#pragma omp parallel for schedule(dynamic, 1) num_threads(threads)
+    for (size_t j = 0; j < small.size(); j++)
+        results[small[j]] = SolveComponent(components[to_solve[small[j]]], longs, sample_cost, params, 1, nullptr,
+                                           route_counts[small[j]]);
+    for (size_t i : large)
+        results[i] = SolveComponent(components[to_solve[i]], longs, sample_cost, params, threads, &logger,
+                                    route_counts[i]);
+    RouteCounts total_counts;
+    for (const RouteCounts &counts : route_counts)
+        total_counts += counts;
+    logger.info() << "Short vertex change costs: " << total_counts << std::endl;
     size_t largest = 0;
     for (size_t i = 0; i < to_solve.size(); i++) {
         largest = std::max(largest, components[to_solve[i]].size());
         for (const auto &[v, est] : results[i]) {
             res.estimates[v] = est;
-            if (mirrored[i])
-                res.estimates[&v->rc()] = est;
+            if (mirrored[i]) {
+                ShortVertexEstimate rc_est = est;
+                std::swap(rc_est.break_starts, rc_est.break_ends);
+                res.estimates[&v->rc()] = std::move(rc_est);
+            }
         }
     }
     std::vector<size_t> histogram(4, 0);  // multiplicity 0, 1, 2, >= 3
@@ -538,11 +656,14 @@ VertexInfo ShortVertexMultiplicities::vertexInfo(double tau,
                           CostStr(est->remove_cost) + ")";
         return res + LongVertexMultiplicities::ReferenceLabel(reference, v);
     };
-    std::function<std::string(const Vertex &)> colour = [this, tau](const Vertex &v) -> std::string {
+    return VertexInfo::Labeler(label) + markColorer(tau);
+}
+
+VertexInfo ShortVertexMultiplicities::markColorer(double tau) const {
+    return VertexInfo::Colorer([this, tau](const Vertex &v) -> std::string {
         const ShortVertexEstimate *est = get(v);
         return est == nullptr ? "" : MarkColour(Mark(*est, tau));
-    };
-    return VertexInfo::Labeler(label) + VertexInfo::Colorer(colour);
+    });
 }
 
 DotPlaces ShortVertexMultiplicities::places(const AssemblyGraph &graph, double tau,

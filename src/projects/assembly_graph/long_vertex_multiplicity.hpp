@@ -58,6 +58,11 @@ namespace ag {
 //        Vertices at least this long get multiplicity 1 without weighing their coverage: repeats this long are rare
 //        enough that excess coverage over them (e.g. biased satellite arrays) is likelier than a second copy.
         size_t min_unique = 200000;
+//        Vertices at least this long whose expected multiplicity (coverage / unit coverage) is below
+//        likely_unique_max_expected also get multiplicity 1: between one and two copies, so long a vertex is likelier
+//        biased coverage (satellite arrays at ~1.5x) than a second copy. Clearly doubled vertices are still weighed.
+        size_t min_likely_unique = 100000;
+        double likely_unique_max_expected = 1.75;
 //        Each flow problem gets at most about this many long vertices (longest first). Larger regions are solved for
 //        their longest vertices first, then split at them and the parts are solved separately (see Estimate).
         size_t max_long_per_problem = 2000;
@@ -127,6 +132,10 @@ namespace ag {
 //        Recursion level of the flow problem that fixed it and that problem's length threshold.
         size_t level = 0;
         size_t threshold = 0;
+//        Genome copies the solution starts at the vertex (enter it from nowhere) / ends after it at the break cost, i.e.
+//        on a side that has edges and is not a dead end of the network.
+        size_t break_starts = 0;
+        size_t break_ends = 0;
     };
 
 //    Multiplicities of long vertices by min-cost circulation.
@@ -185,6 +194,11 @@ namespace ag {
 //        "Mult:m (+increase/-decrease)" for vertices with an estimate, followed by "ref N" (reference traversals and
 //        ends) if a reference is given; "End/Start p=P(real) used=flow" for dead ends.
         VertexInfo vertexInfo(const ReferenceCounter &reference = {}) const;
+//        Only the "End/Start" lines of vertexInfo.
+        VertexInfo deadEndInfo() const;
+//        The vertex's last recorded estimate (MultiplicityLabel, see MultiplicityTracker), followed by "ref N" if a
+//        reference is given; red fill for a multiplicity conflict.
+        static VertexInfo RecordInfo(const ReferenceCounter &reference = {});
 
     private:
         CoverageModel model;

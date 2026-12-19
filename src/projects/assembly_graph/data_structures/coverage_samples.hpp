@@ -111,6 +111,9 @@ namespace ag {
 
         IterableStorage<SampleIterator> getSamples();
         IterableStorage<SampleIterator> getRSamples();
+//        Whether some sample lies within [lo, hi). A kpomer chunk stands for each of its (k+1)-mers, so it has one within
+//        [lo, hi) iff their overlap with the chunk is at least k + 1 long; a resolution sample must be contained.
+        bool hasSampleWithin(__int64_t lo, __int64_t hi, size_t k);
 
         void addKpomerChunk(size_t start, size_t finish, size_t chunk_support, size_t k, double multiplier);
         void addResolutionSample(size_t start, size_t finish, size_t sample_support, double multiplier);

@@ -38,26 +38,4 @@ ag::AlignmentFragment ag::AlignmentFragment::merge(const AlignmentFragment &othe
     return {seg.unite(other.seg), vertex, edge, std::min(cut_left, other.cut_left), std::min(cut_right, other.cut_right)};
 }
 
-ag::DLLAlignmentPath::DLLAlignmentPath(const std::vector<AlignmentChain<Contig, Edge>> &als) {
-    for (const AlignmentChain<Contig, Edge> &al : als) {
-        // if (!empty() && !(back().edge.valid() && back().edge->getFinish() == al.seg_to.contig().getStart() && back().cut_right == 0 && al.seg_to.cutLeft() == 0)) {
-        //     size_t prev_end = back().seg.right;
-        //     size_t next_start = al.seg_from.left;
-        //     push_back(AlignmentFragment::Gap({al.seg_from.contig(), std::min(prev_end, next_start), std::max(prev_end, next_start)}));
-        // }
-        push_back(AlignmentFragment::EdgeSegment(al.seg_from.extendRight(al.seg_to.contig().getStart().size()),
-            al.seg_to.contig(), al.seg_to.cutLeft()));
-    }
-}
-
-ag::DLLAlignmentPath::DLLAlignmentPath(Contig &contig, const GraphPath &path) {
-    size_t shift = 0;
-    for (PathPosition pp = path.firstPosition(); pp < path.lastPosition(); ++pp) {
-        size_t left = pp == path.firstPosition() ? path.leftCut() : 0;
-        size_t right = pp == path.lastPosition() - 1 ? path.rightCut() : 0;
-        size_t size = pp.nextEdge().fullSize() - left - right;
-        push_back(AlignmentFragment::EdgeSegment(contig.segment(shift, shift + size), pp.nextEdge(), left));
-        shift += pp.nextEdge().rc().truncSize();
-    }
-}
 

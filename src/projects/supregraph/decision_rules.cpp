@@ -1,4 +1,5 @@
 #include <assembly_graph/ag_algorithms.hpp>
+#include <assembly_graph/multiplicity_tracker.hpp>
 #include "decision_rules.hpp"
 
 //size_t spg::ChainRule::getDiveSize(spg::Edge &edge) {
@@ -82,13 +83,22 @@ void spg::AndreyRule::loopHeuristic(spg::VertexResolutionPlan &res) const {
     }
 }
 
+bool spg::AndreyRule::isUnique(const ag::Vertex &v) const {
+    if (unique_storage->isUnique(v))
+        return true;
+    if (!multiplicity_unique)
+        return false;
+    const ag::MultiplicityRecord *record = ag::GetMultiplicity(v);
+    return record != nullptr && !record->conflicted() && record->multiplicity == 1;
+}
+
 //This method checks whether all but one incoming edges are connected in the plan and unique
 ag::EdgeId spg::AndreyRule::getUniqueDisconnectedInc(const spg::VertexResolutionPlan &plan) {
     Vertex &v = plan.getCore();
     ag::EdgeId res;
     for(Edge &e: v.incoming()) {
         if(plan.incConnected(e)) {
-            if (!unique_storage->isUnique(e.getStart()))
+            if (!isUnique(e.getStart()))
                 return {};
         } else {
             if(res.valid())
@@ -96,6 +106,11 @@ ag::EdgeId spg::AndreyRule::getUniqueDisconnectedInc(const spg::VertexResolution
             else
                 res = e.getId();
         }
+    }
+    if (res.valid() && multiplicity_unique) {
+        const ag::MultiplicityRecord *record = ag::GetMultiplicity(res->getStart());
+        if (record != nullptr && !record->conflicted() && record->multiplicity == 0)
+            return {};
     }
     return res;
 }

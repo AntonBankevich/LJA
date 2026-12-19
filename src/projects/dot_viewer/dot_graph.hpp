@@ -146,4 +146,12 @@ namespace dot_viewer {
 
     /// "[k1=v1 k2=v2]" using raw values.
     std::string attrListString(const std::vector<DotAttr> &attrs);
+
+    /// A vertex tooltip that also shows where the vertex lies on the reference: the vertex's own tooltip, then the
+    /// distinct lines of its edges' tooltips (LJA writes the reference stretches on edges), at most max_lines of them
+    /// plus a count of the rest. Input lines are separated by newlines or dot "\n" escapes; the result separates them
+    /// with "\n" escapes and keeps other escapes as they are, so it can be quoted for dot as is. Without edge lines
+    /// the own tooltip is returned unchanged.
+    std::string VertexTooltipWithEdges(const std::string &own, const std::vector<std::string> &edge_tooltips,
+                                       size_t max_lines = 16);
 }

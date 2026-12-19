@@ -40,6 +40,21 @@ IterableStorage<CoverageSamples::SampleIterator> CoverageSamples::getRSamples() 
     return {SampleIterator(samples.backward().begin()), SampleIterator(samples.backward().end())};
 }
 
+bool CoverageSamples::hasSampleWithin(__int64_t lo, __int64_t hi, size_t k) {
+    for (SampleView seg : getSamples()) {
+        const __int64_t start = seg.start();
+        const __int64_t finish = seg.finish();
+        if (seg.sample.type == SampleType::kpomer) {
+            VERIFY(k > 0);
+            if (std::max(start, lo) + __int64_t(k) + 1 <= std::min(finish, hi))
+                return true;
+        } else if (start >= lo && finish <= hi) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void CoverageSamples::addKpomerChunk(size_t start, size_t finish, size_t chunk_support, size_t k, double multiplier) {
     double scaled_support = double(chunk_support) * multiplier;
     samples.push_back(Sample(start, finish, chunk_support, SampleType::kpomer));

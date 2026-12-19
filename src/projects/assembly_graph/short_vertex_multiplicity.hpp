@@ -20,6 +20,9 @@ namespace ag {
 //        multiplicities 0, 1, ... (nats).
         double area = 0;
         std::vector<double> coverage_costs;
+//        Genome copies the solution starts at the vertex / ends after it at the break cost (not at a dead end).
+        size_t break_starts = 0;
+        size_t break_ends = 0;
     };
 
     enum class ShortVertexMark { correct, incorrect, unknown };
@@ -70,6 +73,8 @@ namespace ag {
 //        labelled "m=<multiplicity> (+<add cost>/-<remove cost>)", with "ref <traversals>" (with those touching a
 //        reference end) if a reference is given.
         VertexInfo vertexInfo(double tau, const LongVertexMultiplicities::ReferenceCounter &reference = {}) const;
+//        Only the fill colours of vertexInfo.
+        VertexInfo markColorer(double tau) const;
 //        Places of interest for dot_viewer (see DotPlaces), largest first, each of at most max_place_size vertices:
 //        - C<i>: the unresolved regions, i.e. the weakly connected components of at least two short vertices (through
 //          edges between short vertices; one of each rc pair) with their long neighbours; a larger one is cut into

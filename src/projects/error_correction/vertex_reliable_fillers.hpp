@@ -33,17 +33,21 @@ namespace ag {
 //    graph is split at long and unique vertices, or both change costs at least delta) becomes reliable with at least
 //    one copy and unreliable with none, and every long vertex with copies is reliable. Finally a suffix of a reliable
 //    vertex is made reliable, as the coverage filler does. The estimates must belong to the graph's current state.
+//    With believe_all every estimate is believed, trusted or not (cycles included): a short vertex is reliable with at
+//    least one copy and unreliable with none, and a long vertex without copies is unreliable too.
     class MultiplicityReliableFiller {
     private:
         const VertexCoverageReliableFiller &coverage_filler;
         const LongVertexMultiplicities &longs;
         const ShortVertexMultiplicities &shorts;
         double delta;
+        bool believe_all;
     public:
         MultiplicityReliableFiller(const VertexCoverageReliableFiller &coverage_filler,
                                    const LongVertexMultiplicities &longs, const ShortVertexMultiplicities &shorts,
-                                   double delta) :
-                coverage_filler(coverage_filler), longs(longs), shorts(shorts), delta(delta) {}
+                                   double delta, bool believe_all = false) :
+                coverage_filler(coverage_filler), longs(longs), shorts(shorts), delta(delta),
+                believe_all(believe_all) {}
         size_t loggedRefill(logging::Logger &logger, AssemblyGraph &graph) const;
     };
 }

@@ -21,7 +21,8 @@ namespace spg {
 //    step, the maximum each operation may need, and the operations are numbered before the parallel section, so the
 //    result depends only on the input.
 //    The rule's judge must be safe to call in parallel for different vertices and must not change the graph.
-//    The graph's listeners must tolerate parallel graph operations on disjoint vertices (DLLAlignmentStorage does not).
+//    The graph's listeners must tolerate parallel graph operations on disjoint vertices (and the closed neighbourhoods
+//    the buckets reserve).
     class ParallelMultiplexer {
     public:
 //        A pair of a resolution plan, by the first nucleotides of the codes of its edges on the core's side: of the

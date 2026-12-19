@@ -57,7 +57,8 @@ UniqueClassificator ConstructUnique(logging::Logger &logger, size_t threads, con
     SupregraphFromRawInput
     ConstructSupregraphFromRawInput(logging::Logger &logger, size_t threads, const std::experimental::filesystem::path &dir,
                                     size_t k, size_t w, const io::Library &graph_gfa, const io::Library &reads_files,
-                                    const io::Library &extra_reads_files, const io::Library &paths, bool debug);
+                                    const io::Library &extra_reads_files, const io::Library &paths,
+                                    const io::Library &reference, bool debug);
 
 //    Ends with multiplicity estimation of long vertices of the final graph (see ag::LongVertexMultiplicities):
 //    dir/multiplicities.tsv and Mult labels in supregraph_final.dot.

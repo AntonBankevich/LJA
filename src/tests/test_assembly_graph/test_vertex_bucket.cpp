@@ -24,7 +24,8 @@ TEST(VertexBucket, ParallelCreationKeepsGraphSorted) {
     graph.addVertex(NumberedSequence(1000000, 15));
     const size_t subbuckets = 500;
     const size_t subbucket_size = 3;
-    ag::VertexBucket bucket = graph.takeVertexBucket(subbuckets, subbucket_size);
+    ag::IdVertexBucket bucket(subbuckets, subbucket_size);
+    graph.fillBucket(bucket);
     std::vector<std::vector<ag::VertexId>> created(subbuckets);
     omp_set_num_threads(8);
 //    Subbuckets filled in reverse order, each by one thread, with 0 to 3 vertices.
@@ -48,12 +49,62 @@ TEST(VertexBucket, ParallelCreationKeepsGraphSorted) {
     EXPECT_TRUE(graph.checkConsistency(ss)) << ss.str();
 }
 
-TEST(VertexBucketDeathTest, NoOtherChangesWhileTaken) {
+//    Two buckets filled at once and released in the opposite order: the later ids arrive first and the earlier ones are
+//    merged in front of them.
+TEST(VertexBucket, OverlappingBucketsReleasedOutOfOrder) {
     ag::AssemblyGraph graph(5);
-    ag::VertexBucket bucket = graph.takeVertexBucket(2, 1);
+    graph.addVertex(NumberedSequence(1000000, 15));
+    ag::IdVertexBucket first(3, 2);
+    graph.fillBucket(first);
+    ag::IdVertexBucket second(2, 2);
+    graph.fillBucket(second);
+    for (size_t i = 0; i < 3; i++)
+        graph.addVertex(NumberedSequence(i, 15), {}, first[i]);
+    for (size_t i = 0; i < 2; i++)
+        graph.addVertex(NumberedSequence(100 + i, 15), {}, second[i]);
+    second.release(2);
+    EXPECT_DEATH(graph.addVertex(NumberedSequence(7, 15)), "");
+    first.release(2);
+    std::stringstream ss;
+    EXPECT_TRUE(graph.checkConsistency(ss)) << ss.str();
+    EXPECT_EQ(graph.size(), 12u);
+    ag::Vertex &after = graph.addVertex(NumberedSequence(2000000, 15));
+    EXPECT_EQ(std::abs(after.getInnerId()), 12);
+}
+
+//    Saved ids in any order, from several threads: the graph ends up sorted with exactly the saved ids.
+TEST(VertexBucket, LoadingKeepsSavedIdsSorted) {
+    ag::AssemblyGraph graph(5);
+    const size_t n = 2000;
+    ag::LoadingVertexBucket bucket(8);
+    graph.fillBucket(bucket);
+    std::vector<ag::Vertex::id_type> ids(n);
+    for (size_t i = 0; i < n; i++)
+        ids[i] = ag::Vertex::id_type((i * 7919) % n + 1);
+    omp_set_num_threads(8);
+#pragma omp parallel for schedule(dynamic, 7)
+    for (size_t i = 0; i < n; i++) {
+        Sequence seq = NumberedSequence(i, 15);
+        if (!seq.isCanonical())
+            seq = !seq;
+        ag::VertexBucket::Subbucket sub = bucket.single(ids[i]);
+        ag::Vertex &v = graph.addVertex(seq, {}, sub);
+        EXPECT_EQ(v.getInnerId(), ids[i]);
+    }
+    bucket.release(8);
+    std::stringstream ss;
+    EXPECT_TRUE(graph.checkConsistency(ss)) << ss.str();
+    ag::Vertex &after = graph.addVertex(NumberedSequence(2000000, 15));
+    EXPECT_EQ(std::abs(after.getInnerId()), ag::Vertex::id_type(n + 1));
+}
+
+TEST(VertexBucketDeathTest, NoOtherChangesWhileFilled) {
+    ag::AssemblyGraph graph(5);
+    ag::IdVertexBucket bucket(2, 1);
+    graph.fillBucket(bucket);
     EXPECT_DEATH(graph.addVertex(NumberedSequence(1, 15)), "");
     EXPECT_DEATH(graph.removeMarked(), "");
-    EXPECT_DEATH(graph.takeVertexBucket(1, 1), "");
+    EXPECT_DEATH(graph.fillBucket(bucket), "");
     graph.addVertex(NumberedSequence(2, 15), {}, bucket[0]);
     EXPECT_DEATH(graph.addVertex(NumberedSequence(3, 15), {}, bucket[0]), "");
     bucket.release(1);

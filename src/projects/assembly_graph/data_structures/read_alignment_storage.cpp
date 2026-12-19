@@ -596,23 +596,6 @@ void AlignedReadStorage::updateStart(AlignedReadDirection dir) {
     }
 }
 
-//    Whether some sample segment of v lies within [lo, hi) of v's own coordinates. A kpomer chunk stands for each of its
-//    (k+1)-mers, so it has one within [lo, hi) iff their overlap with the chunk is at least k + 1 long.
-static bool HasSegmentWithin(Vertex &v, __int64_t lo, __int64_t hi, size_t k) {
-    for (CoverageSamples::SampleView seg : v.coverage_info.getSamples()) {
-        __int64_t start = seg.start();
-        __int64_t finish = seg.finish();
-        if (seg.sample.type == CoverageSamples::SampleType::kpomer) {
-            VERIFY(k > 0);
-            if (std::max(start, lo) + __int64_t(k) + 1 <= std::min(finish, hi))
-                return true;
-        } else if (start >= lo && finish <= hi) {
-            return true;
-        }
-    }
-    return false;
-}
-
 //    End of a read path: a k-mer end (DBG) must be needed by the read, any other end must have a sample segment inside
 //    the read. edges are the path's edges, F the length the path spells and the read is [L, F - R) of it. Returns false
 //    on a violation.
@@ -623,7 +606,8 @@ static bool CheckFinishSide(Vertex &finish, const std::vector<Edge *> &edges, __
         if (edges.empty() || R < __int64_t(edges.back()->truncSize()))
             return true;
         report() << name << ": the read does not need the " << side << " k-mer of its path\n";
-    } else if (HasSegmentWithin(finish, L - (F - __int64_t(finish.size())), __int64_t(finish.size()) - R, k)) {
+    } else if (finish.coverage_info.hasSampleWithin(L - (F - __int64_t(finish.size())),
+                                                     __int64_t(finish.size()) - R, k)) {
         return true;
     } else {
         report() << name << ": the " << side << " vertex of its path has no sample segment inside the read\n";

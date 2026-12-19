@@ -8,6 +8,8 @@ add_library(lja_ag STATIC assembly_graph_base.cpp assembly_graph.cpp graph_paths
         multiplicity_network.cpp
         long_vertex_multiplicity.cpp
         short_vertex_multiplicity.cpp
+        multiplicity_tracker.cpp
         visualization.cpp
+        operation_log.cpp
         fingerprint.cpp)
 target_link_libraries (lja_ag m ${OpenMP_CXX_FLAGS} lja_sequence lja_common lja_alignment stdc++fs Threads::Threads)

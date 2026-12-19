@@ -153,7 +153,8 @@ namespace spg {
             }
         } else {
             if (path.getFinish() == path.getStart().rc()) {
-                path = rpath + path;
+//                A chain through a vertex and its rc is its own rc: the mirror of rpath continues it past start.rc().
+                path = rpath + path + rpath.RC();
             } else {
                 VERIFY(path.getStart() == path.getFinish());
             }
@@ -213,7 +214,8 @@ namespace spg {
             mergeable[i] = MergeablePath(paths[i]);
         logger.trace() << "Merging " << n << " unbranching paths in " << buckets.size() << " buckets" << std::endl;
         //TODO: Something should be done about edge ids.
-        ag::VertexBucket vertex_bucket = graph.takeVertexBucket(n, 2);
+        ag::IdVertexBucket vertex_bucket(n, 2);
+        graph.fillBucket(vertex_bucket);
         std::vector<VertexId> res(n);
         for (const std::vector<size_t> &bucket : buckets) {
 #pragma omp parallel for schedule(dynamic, 10)

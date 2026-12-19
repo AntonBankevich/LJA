@@ -4,9 +4,7 @@
 #include "graph_listeners.hpp"
 #include "graph_paths.hpp"
 #include "visualization.hpp"
-#include "common/double_linked_list.hpp"
 #include "sequences/contigs.hpp"
-#include "common/double_linked_list.hpp"
 
 namespace ag {
     // TODO: make reversable

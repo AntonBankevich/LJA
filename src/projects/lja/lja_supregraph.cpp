@@ -8,7 +8,7 @@
 //    on the Supregraph, interleaved with multiplexing, in spg::IterativeCorrectionPhase and spg::FinalCorrectionPhase.
 //    Construction -> Correction (iterative passes) -> FinalCorrection -> Polishing.
 ComplexStage ConstructLJASupregraphPipeline(const std::vector<std::string> &command_line) {
-    std::vector<std::string> input_types = {"reads", "paths", "pseudo_reads"};
+    std::vector<std::string> input_types = {"reads", "paths", "reference", "pseudo_reads"};
     CLParser input_parser({{"dimer-compress=32,32,1"}, input_types, ""}, {}, {});
     AlgorithmParameterValues input_values = input_parser.parseCL(command_line, false);
     CompressionParameters::global.homopolymer_compressing = true;
@@ -24,6 +24,7 @@ ComplexStage ConstructLJASupregraphPipeline(const std::vector<std::string> &comm
     correctionStage.bindInput("reads", "Construction", "read_alignments");
     correctionStage.bindInput("extra_reads", "Construction", "extra_reads");
     correctionStage.bindInput("paths", "", "paths");
+    correctionStage.bindInput("reference", "", "reference");
 
     SubstageRun &finalCorrectionStage = lja.addStage(spg::FinalCorrectionPhase(), "FinalCorrection");
     finalCorrectionStage.bindInput("state", "Correction", "state");
@@ -58,9 +59,8 @@ int main(int argc, char **argv) {
                      "final-divergence-rate=Correction.final-divergence-rate",
                      "final-divergence-rate=FinalCorrection.final-divergence-rate",
                      "watch-sequences=Correction.watch-sequences", "watch-sequences=FinalCorrection.watch-sequences",
-                     "path-event-max-length=Correction.path-event-max-length",
-                     "path-event-max-length=FinalCorrection.path-event-max-length",
-                     "fingerprints=Correction.fingerprints", "fingerprints=FinalCorrection.fingerprints"});
+                     "fingerprints=Correction.fingerprints", "fingerprints=FinalCorrection.fingerprints",
+                     "operation-log=Correction.operation-log", "operation-log=FinalCorrection.operation-log"});
     LoggedProgram lja_program("lja_supregraph", std::move(lja), std::move(parser),
                               "Hello! You are running the LJA Construction->Correction->FinalCorrection->Polishing "
                               "pipeline.",
